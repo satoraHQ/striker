@@ -1,115 +1,53 @@
-// Maker bot: keeps one offer covenant VTXO funded (sats + the asset) and re-signs quotes on both
-// sides around a reference price every few seconds (DESIGN.md §3, §4).
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
-import path from 'node:path';
-import {
-  EsploraProvider, InMemoryContractRepository, InMemoryWalletRepository, RestArkProvider, RestIndexerProvider, SingleKey, Wallet,
-} from '@arkade-os/sdk';
-import {
-  buildTx, fetchChainParams, hex, OFFER_LEAF, offerCovenant, quoteToWire, reduce, SELL_ASSET, SELL_BTC, signQuote, submitViaArkd, unhex,
-  type InfoResponse, type PublishQuotesRequest, type Quote,
-} from '@striker/core';
-import { referencePrice } from './price.js';
+// Composition root: the default path cannot load Arkade keys, funding or publication code.
+import { readFileSync } from 'node:fs';
 
-const env = (n: string, d: string) => process.env[n] ?? d;
-const log = (...a: unknown[]) => console.log(new Date().toISOString(), ...a);
-const strikerUrl = env('STRIKER_URL', 'http://localhost:7090');
-const arkUrl = env('ARK_URL', 'http://localhost:7070');
-const dataDir = path.resolve(env('MAKER_DATA', '.maker'));
-const spreadBps = Number(env('SPREAD_BPS', '50'));
-const quoteTtl = BigInt(env('QUOTE_TTL', '30'));
-const requoteMs = Number(env('REQUOTE_MS', '3000'));
-const epoch = BigInt(env('EPOCH', '0'));
-/** Funding of the offer VTXO when the maker starts with none. */
-const fundSats = BigInt(env('OFFER_SATS', '1000000'));
-const fundAsset = BigInt(env('OFFER_ASSET', String(1_000n * 100_000_000n)));
-
-function secret() {
-  if (process.env.MAKER_SECRET) return unhex(process.env.MAKER_SECRET);
-  const file = path.join(dataDir, 'secret');
-  if (!existsSync(file)) { mkdirSync(dataDir, { recursive: true }); writeFileSync(file, randomBytes(32).toString('hex'), { mode: 0o600 }); }
-  return unhex(readFileSync(file, 'utf8').trim());
-}
-
-const info = await (await fetch(`${strikerUrl}/v1/info`)).json() as InfoResponse;
-const chain = await fetchChainParams(arkUrl, process.env.EMULATOR_KEY);
-if (hex(chain.server) !== info.serverKey) throw new Error('Striker runs against another Ark server');
-const key = secret();
-const identity = SingleKey.fromPrivateKey(key);
-const maker = await identity.xOnlyPublicKey();
-const ark = new RestArkProvider(arkUrl), indexer = new RestIndexerProvider(arkUrl);
-const wallet = await Wallet.create({
-  identity, arkProvider: ark, onchainProvider: new EsploraProvider(env('ESPLORA_URL', 'http://localhost:3000/api'), { forcePolling: true, pollingInterval: 10_000 }),
-  storage: { walletRepository: new InMemoryWalletRepository(), contractRepository: new InMemoryContractRepository() }, settlementConfig: false,
-});
-const assetId = info.asset.id, decimals = info.asset.decimals;
-// The offer address depends on Striker's Renew-leaf parameters; they come from /v1/info.
-const offer = offerCovenant(chain, {
-  maker, epoch, asset: assetId, exitSeconds: BigInt(info.offerExitSeconds),
-  renew: { cosigner: info.renew.cosigner, delegateKey: unhex(info.renew.delegateKey), window: BigInt(info.renew.window) },
-});
-log(`maker ${hex(maker)} wallet ${await wallet.getAddress()}`);
-log(`offer ${offer.address} (epoch ${epoch})`);
-
-const coins = async () => (await indexer.getVtxos({ scripts: [hex(offer.tree.pkScript)], spendableOnly: true })).vtxos;
-
-/** One VTXO per offer (DESIGN.md §3 floor): fund it if empty or drained below half the target on
- * either side, and merge through the Owner leaf when it is split. */
-async function ensureOffer() {
-  const have = await coins();
-  const sats = have.reduce((s, c) => s + BigInt(c.value), 0n);
-  const totals = new Map<string, bigint>();
-  for (const c of have) for (const a of c.assets ?? []) totals.set(a.assetId, (totals.get(a.assetId) ?? 0n) + BigInt(a.amount));
-  const units = totals.get(assetId) ?? 0n;
-  if (sats < fundSats / 2n || units < fundAsset / 2n) {
-    const addSats = sats < fundSats ? fundSats - sats : 0n, addUnits = units < fundAsset ? fundAsset - units : 0n;
-    log(`topping up offer with ${addSats} sats + ${addUnits} ${info.asset.ticker} units`);
-    await wallet.send({ address: offer.address, amount: Number(addSats > BigInt(info.dust) ? addSats : BigInt(info.dust)),
-      assets: addUnits > 0n ? [{ assetId, amount: addUnits }] : [] });
-    return;
+const args = process.argv.slice(2);
+if (args.length === 1 && ['-v', '-V', '--version'].includes(args[0]!)) {
+  console.log(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
+} else if (args.length === 1 && args[0] === '--help') {
+  console.log(`Preview historical Base cbBTC/USDC hedge prices for discrete maker lots. Default: observe.
+Usage: npm run maker:preview -- [--json | --help | --version]
+Flags: --json emits JSON instead of TOON; no signing, publication or swap flags exist.
+Environment:
+  MAKER_RPC_URL                 loopback Anvil URL (default http://127.0.0.1:18547)
+  MAKER_LOTS_SATS               1-8 distinct positive integer lots (default 10000,20000)
+  MAKER_ETH_USDC_RAW_PER_ETH     required manual mark, raw USDC per ETH (6 decimals)
+  MAKER_ETH_USDC_CEILING_RAW_PER_ETH required conservative mark >= manual mark
+  MAKER_VALUATION_OBSERVED_AT / MAKER_VALUATION_VALID_UNTIL required UTC ISO times, <=1 hour validity
+  MAKER_SLIPPAGE_BPS / MAKER_MARGIN_BPS / MAKER_MAX_IMPACT_BPS defaults 10 / 20 / 100
+  MAKER_MAX_READ_AGE_MS          default 2000; at most 60000 for historical rehearsal
+  MAKER_GAS_UNITS / MAKER_MAX_FEE_PER_GAS_WEI defaults 350000 / 100000000
+  MAKER_L1_DATA_FEE_WEI / MAKER_OPERATOR_FEE_WEI defaults 1000000000000 / 0
+  MAKER_MAX_GAS_USDC_RAW         fee cap, default 200000
+Examples:
+  npm run maker:preview -- --help
+  MAKER_MODE=observe node --env-file=/absolute/path/rehearsal.env --import tsx apps/maker/src/main.ts --json
+See apps/maker/README.md for the fixed block, Anvil setup and explicit legacy reference mode.`);
+} else {
+  const json = args.includes('--json');
+  const emit = async (value: unknown) => {
+    const normalized = JSON.parse(JSON.stringify(value, (_, v) => typeof v === 'bigint' ? v.toString() : v));
+    console.log(json ? JSON.stringify(normalized, null, 2) : (await import('@toon-format/toon')).encode(normalized));
+  };
+  if (args.length > 1 || args.some(arg => arg !== '--json')) {
+    await emit({ error: { code: 'usage', message: 'unknown argument; valid flags: --json, --help, -v, -V, --version' }, help: 'npm run maker:preview -- --help' });
+    process.exitCode = 2;
+  } else if (process.env.MAKER_MODE === 'reference' && args.length === 0) {
+    // Existing regtest demo only; never imported by observe mode.
+    await import('./reference-maker.js');
+  } else {
+    try {
+      const { loadObserveConfig } = await import('./config.js');
+      const config = loadObserveConfig();
+      const { createBaseVenue } = await import('./base.js');
+      const { previewLots } = await import('./preview.js');
+      await emit(await previewLots(createBaseVenue(config.rpcUrl), config));
+    } catch (error) {
+      const message = !(error instanceof Error) ? 'preview failed'
+        : 'shortMessage' in error && typeof error.shortMessage === 'string' ? `local fork read or simulation failed: ${error.shortMessage}`
+        : error.message;
+      await emit({ error: { code: 'preview_refused', message }, help: 'npm run maker:preview -- --help' });
+      process.exitCode = 1;
+    }
   }
-  if (have.length <= 1) return;
-  const built = await buildTx(chain, have.map(c => ({ coin: c, tapTree: offer.tree.encode(), tapLeafScript: offer.tree.leaves[OFFER_LEAF.owner]!, signer: identity })),
-    [{ script: offer.tree.pkScript, amount: sats, assets: [...totals].map(([id, amount]) => ({ assetId: id, amount })) }]);
-  const { txid } = await submitViaArkd(ark, built);
-  log(`merged ${have.length} offer VTXOs into ${txid}`);
-}
-
-const PRICE_SCALE = 10_000n;
-/** USD/BTC price → quote rates for an asset with `decimals`. units per sat = price · 10^decimals / 1e8. */
-function quotes(mid: number): Quote[] {
-  const expiry = BigInt(Math.floor(Date.now() / 1000)) + quoteTtl;
-  const ask = BigInt(Math.round(mid * (1 + spreadBps / 10_000) * Number(PRICE_SCALE)));
-  const bid = BigInt(Math.round(mid * (1 - spreadBps / 10_000) * Number(PRICE_SCALE)));
-  const unit = 10n ** BigInt(decimals);
-  // Maker sells BTC: units ≥ sats × num / den, at the ask.
-  const sellBtc = reduce({ num: ask * unit, den: PRICE_SCALE * 100_000_000n });
-  // Maker sells the asset: sats ≥ units × num / den, at the bid.
-  const sellAsset = reduce({ num: PRICE_SCALE * 100_000_000n, den: bid * unit });
-  return [
-    { side: SELL_BTC, rateNum: sellBtc.num, rateDen: sellBtc.den, floor: BigInt(info.dust), minFill: 1n, expiry },
-    { side: SELL_ASSET, rateNum: sellAsset.num, rateDen: sellAsset.den, floor: 0n, minFill: 1n, expiry },
-  ];
-}
-
-async function publish() {
-  const { price, source } = await referencePrice();
-  const body: PublishQuotesRequest = { maker: hex(maker), epoch: String(epoch), quotes: quotes(price).map(q => quoteToWire(signQuote(offer, q, key))) };
-  const res = await fetch(`${strikerUrl}/v1/quotes`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  if (!res.ok) throw new Error(`publish: ${res.status} ${await res.text()}`);
-  return { price, source };
-}
-
-await ensureOffer();
-let last = '';
-let lastMerge = Date.now();
-for (;;) {
-  try {
-    const { price, source } = await publish();
-    const line = `${source} ${price.toFixed(2)}`;
-    if (line !== last) { log(`quoting around ${line} ± ${spreadBps} bps`); last = line; }
-    if (Date.now() - lastMerge > 20_000) { lastMerge = Date.now(); await ensureOffer(); }
-  } catch (e) { log((e as Error).message); }
-  await new Promise(r => setTimeout(r, requoteMs));
 }
