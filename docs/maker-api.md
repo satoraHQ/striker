@@ -83,7 +83,8 @@ Response `200`:
 ```
 
 - `previous.coin` is the coin the bump spent (the resting coin, a round's change, or a renewed
-  coin).
+  coin), or `unknown` when the maker found the bump already landed (arkd took it but finalizing
+  failed, or the maker stopped before recording it) and only sees its result at the new epoch.
 - `waited`: the first attempt was refused (a batch or round held the coin) and the bump went out
   once it was free.
 - `striker`: Striker's answer to the cancel (`removed`, `removing`) or why it did not take it.

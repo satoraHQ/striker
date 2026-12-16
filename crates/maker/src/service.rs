@@ -720,6 +720,8 @@ impl Service {
             .bump(&old, &next, &asset)
             .await
             .map_err(|e| Refusal::new(502, "bump_failed", e.0))?;
+        // Unknown only when the bump was found already landed.
+        let spent = spent.map_or_else(|| "unknown".to_string(), |o| o.to_string());
         let mut row = self
             .store
             .offer(&asset.to_string())
@@ -756,7 +758,7 @@ impl Service {
                 "epoch": epoch.to_string(),
                 "offerAddress": offer.address,
                 "coin": coin.to_string(),
-                "spent": spent.to_string(),
+                "spent": spent.clone(),
                 "waited": waited,
                 "striker": striker,
             }),
@@ -765,7 +767,7 @@ impl Service {
             previous: local::Previous {
                 offer_id: offer_id(&old),
                 epoch: old.quote_terms.epoch.to_string(),
-                coin: spent.to_string(),
+                coin: spent,
             },
             txid: coin.txid.to_string(),
             offer,
@@ -775,29 +777,38 @@ impl Service {
     }
 
     /// Spends the offer's coin into `next`, retrying on the coin that holds its liquidity until
-    /// arkd takes it. Returns the coin spent, the new coin, and whether it had to wait.
+    /// arkd takes it. Returns the coin spent (`None` if the bump is only seen landed: see below),
+    /// the new coin, and whether it had to wait.
     async fn bump(
         &self,
         old: &Offer,
         next: &Offer,
         asset: &AssetId,
-    ) -> Result<(OutPoint, OutPoint, bool)> {
+    ) -> Result<(Option<OutPoint>, OutPoint, bool)> {
         let deadline = tokio::time::Instant::now() + BUMP_TIMEOUT;
         let mut waited = false;
+        let mut tried = None;
         loop {
             let why = match self.coin_at(old, asset).await {
                 Ok(Some(c)) => {
+                    tried = Some(c.outpoint);
                     match self
                         .maker
                         .bump(&self.client, &self.info, old, &c, next)
                         .await
                     {
-                        Ok(new) => return Ok((c.outpoint, new, waited)),
+                        Ok(new) => return Ok((Some(c.outpoint), new, waited)),
                         Err(e) => format!("arkd refused the epoch bump of {}: {e}", c.outpoint),
                     }
                 }
-                // Between a renewal's forfeit and the renewed coin on the indexer.
-                Ok(None) => "no coin at the offer's address yet".to_string(),
+                // Nothing at the old address: between a renewal's forfeit and the renewed coin on
+                // the indexer, or the bump already landed (arkd took it but finalizing failed, or
+                // a maker stopped before recording it): then the liquidity is at `next`.
+                Ok(None) => match self.coin_at(next, asset).await {
+                    Ok(Some(c)) => return Ok((tried, c.outpoint, waited)),
+                    Ok(None) => "no coin at the offer's address yet".to_string(),
+                    Err(e) => e.0,
+                },
                 Err(e) => e.0,
             };
             if tokio::time::Instant::now() > deadline {
