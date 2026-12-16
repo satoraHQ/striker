@@ -375,9 +375,12 @@ test(
   "a maker's offer spent elsewhere leaves the book; takers fill at the other maker",
   { timeout: 300_000 },
   async () => {
-    const s = await sut([maker(), maker({ rate: CHEAP })]);
+    // The cheap maker rests only what the outsider below takes.
+    const s = await sut([maker(), maker({ rate: CHEAP, offerUnits: 10n * UNIT })]);
     const [dear, cheap] = s.makers as [Sut['makers'][0], Sut['makers'][0]];
-    // Anyone holding the cheap maker's quote fills its offer straight through arkd.
+    // Anyone holding the cheap maker's quote fills its offer straight through arkd, all of it.
+    // Striker notices the spend by itself and drops the offer; its maker may rest it again on the
+    // change, which holds none of the asset.
     const offer = offerContract(
       {
         maker: unhex(cheap.pubkey),
@@ -401,6 +404,7 @@ test(
     const outsider = await wallet(100_000n);
     const [coin] = (await coinsAt(env, cheap.offerAddress)).filter(c => assetOf(c, usd.assetId) > 0n);
     assert.ok(coin, 'the cheap offer coin');
+    assert.equal(assetOf(coin, usd.assetId), sold);
     const [mine] = await walletInputs(env, outsider);
     assert.ok(mine);
     const inputs: TxInput[] = [
@@ -416,11 +420,7 @@ test(
     await submit(
       env,
       await buildTx(env, inputs, [
-        {
-          script: offer.tree.pkScript,
-          amount: BigInt(coin.value) + paid,
-          assets: [{ assetId: usd.assetId, amount: assetOf(coin, usd.assetId) - sold }],
-        },
+        { script: offer.tree.pkScript, amount: BigInt(coin.value) + paid },
         {
           script: pkScriptOf(outsider.address),
           amount: BigInt(mine.coin.value) - paid,
@@ -437,10 +437,15 @@ test(
     }, 'the dear maker sold');
     assert.equal(before.asset - after.asset, r.received, 'the dear maker filled the order');
     const book = await (await fetch(`${s.api}/v1/book?base=btc&quote=${usd.assetId}`)).json();
+    type Listed = { maker: string; coin: { txid: string; vout: number; units: string } };
+    assert.ok(
+      !book.offers.some((o: Listed) => o.coin.txid === coin.txid && o.coin.vout === coin.vout),
+      'the spent coin left the book',
+    );
     assert.deepEqual(
-      book.offers.map((o: { maker: string }) => o.maker),
+      book.offers.filter((o: Listed) => o.coin.units !== '0').map((o: Listed) => o.maker),
       [dear.pubkey],
-      'the spent offer left the book',
+      'only the dear maker has liquidity on the book',
     );
 
     // Taker A is quoted from what is left, at the dear maker's price.
