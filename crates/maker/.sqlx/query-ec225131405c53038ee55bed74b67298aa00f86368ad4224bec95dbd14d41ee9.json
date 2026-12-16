@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO offers\n                 (asset, epoch, striker, renew_window, max_fee, address, sats, units, state, coin,\n                  paused, updated_at)\n               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n               ON CONFLICT (asset) DO UPDATE SET\n                 epoch = excluded.epoch, striker = excluded.striker,\n                 renew_window = excluded.renew_window, max_fee = excluded.max_fee,\n                 address = excluded.address,\n                 sats = excluded.sats, units = excluded.units, state = excluded.state,\n                 coin = excluded.coin, paused = excluded.paused,\n                 updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 12
+    },
+    "nullable": []
+  },
+  "hash": "ec225131405c53038ee55bed74b67298aa00f86368ad4224bec95dbd14d41ee9"
+}

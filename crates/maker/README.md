@@ -22,6 +22,7 @@ One JSON file. It holds the maker key, so keep it owner-only (`chmod 600`).
   "db": "maker.sqlite",
   "quoteTtlSecs": 600,
   "pollSecs": 5,
+  "apiAddr": "127.0.0.1:7171",
   "offers": [
     {
       "assetId": "<asset id, hex>",
@@ -44,6 +45,7 @@ One JSON file. It holds the maker key, so keep it owner-only (`chmod 600`).
 | `quoteTtlSecs`  | Lifetime of each signed quote (default 600, at least 180). Re-signed at half its life.                                                                                                                          |
 | `refreshQuotes` | Re-sign quotes at half their lifetime (default `true`). `false`: a quote stands until it expires (then at least 120 s TTL); a price change still re-signs.                                                      |
 | `pollSecs`      | How often quotes, Striker's book and this file are checked (default 5).                                                                                                                                         |
+| `apiAddr`       | Where the local API listens (default `127.0.0.1:7171`; port `0` picks a free one, reported in the `api` event). No authentication: keep it on localhost.                                                        |
 | `offers[]`      | One per asset (`assetId`).                                                                                                                                                                                      |
 | `.rate`         | The price: at least `num/den` sats per asset base unit sold.                                                                                                                                                    |
 | `.minFill`      | Smallest fill, in asset base units.                                                                                                                                                                             |
@@ -72,7 +74,22 @@ Amounts are decimal strings, as in the API. Unknown fields are refused.
    Changing `sats`/`units`/`maxFee` of an offer that is already resting has no effect.
 
 A re-priced quote does not revoke the old one: anyone holding it can fill against it until it
-expires, so keep `quoteTtlSecs` short.
+expires, so keep `quoteTtlSecs` short, and use the local API's "cancel now" or "replace now" to
+void old quotes at once.
+
+## Local API
+
+HTTP on `apiAddr`, documented in [docs/maker-api.md](../../docs/maker-api.md):
+
+- `GET /v1/offers`: the offers, their epoch, coin, state and quote.
+- `POST /v1/offers/<asset>/cancel`: cancel now. Spends the offer's coin through the Owner leaf into
+  the same offer at the next epoch (voiding every quote of the old one), tells Striker
+  (`DELETE /v1/offers/<offerId>`) and pauses the offer: it is neither re-quoted nor re-submitted,
+  also after a restart, until replaced or resumed. During a renewal batch the spend goes out on the
+  renewed coin right after the batch.
+- `POST /v1/offers/<asset>/replace`: cancel now, then rest the offer at the new epoch at a new
+  `rate`, `minFill` and `size`.
+- `POST /v1/offers/<asset>/resume`: rest a paused offer again at the configured price.
 
 ## Store
 
@@ -80,7 +97,7 @@ SQLite through sqlx, schema in [migrations/](./migrations), applied at start:
 
 - `maker`: the maker's public key. The store refuses to open under another key; the secret stays in
   the config.
-- `offers`: per asset, the epoch, the Striker key, renew window and `maxFee` the address commits
+- `offers`: per asset, the epoch, whether it is paused (cancelled through the local API), the Striker key, renew window and `maxFee` the address commits
   to, the address, the liquidity rested, and whether the funding is still `funding` or `resting` (recorded
   before the funding transaction goes out, so a maker stopped halfway finds the coin on restart).
 - `quotes`: every quote signed and whether Striker accepted it. A new quote always expires later
@@ -98,16 +115,18 @@ regenerate it (needs the `sqlite3` CLI) and commit the result:
 
 One JSON object per stdout line, as the harness's other processes:
 
-| Event     | Fields                                                                                              |
-| --------- | --------------------------------------------------------------------------------------------------- |
-| `wallet`  | `address`, `pubkey`                                                                                 |
-| `resting` | `asset`, `pubkey`, `epoch`, `striker`, `renewWindow`, `maxFee`, `offerAddress`, `expiry`, `resumed` |
-| `quote`   | `asset`, `rate`, `expiry`: a quote was re-signed and accepted by Striker                            |
-| `log`     | `line`                                                                                              |
-| `error`   | `name`, `message`: fatal                                                                            |
+| Event       | Fields                                                                                                        |
+| ----------- | ------------------------------------------------------------------------------------------------------------- |
+| `api`       | `url`: the local API                                                                                          |
+| `wallet`    | `address`, `pubkey`                                                                                           |
+| `resting`   | `asset`, `pubkey`, `epoch`, `striker`, `renewWindow`, `maxFee`, `offerAddress`, `expiry`, `resumed`, `paused` |
+| `quote`     | `asset`, `rate`, `expiry`: a quote was re-signed and accepted by Striker                                      |
+| `cancelled` | `asset`, `epoch`, `offerAddress`, `coin`, `spent`, `waited`, `striker`: an epoch bump landed                  |
+| `log`       | `line`                                                                                                        |
+| `error`     | `name`, `message`: fatal                                                                                      |
 
 SIGTERM or Ctrl-C stops it.
 
 ## Not yet
 
-- Withdrawing, topping up or re-sizing an offer, and epoch bumps on demand.
+- Withdrawing to the wallet or topping up an offer (an epoch bump keeps the liquidity in the offer).

@@ -9,13 +9,14 @@
 //   wallets  { makers: [{ address }] }   one Ark address per maker, in config order, that the
 //                                        harness funds with `fund` (sats and asset units)
 //   ready    { solverPubkey, api?, makers: [{ pubkey, epoch, striker, renewWindow, maxFee,
-//            offerAddress }]             quotes are live; each maker's liquidity rests at
+//            offerAddress, makerApi? }]  quotes are live; each maker's liquidity rests at
 //                                        `offerAddress`, the offer contract (contracts/offer.ark)
 //                                        for that maker key, epoch, asset, Striker renew key
 //                                        (compressed hex), renew window (seconds) and renewal fee
 //                                        cap (sats) under arkd's key;
 //                                        `api`, the base URL of the Striker API (docs/api.md), if
-//                                        the SUT serves it (the spike does not)
+//                                        the SUT serves it (the spike does not); `makerApi`,
+//                                        the maker's local API (docs/maker-api.md), if any
 //   log      { line }                    optional, shown on failure
 //   error    { name, message }           fatal; e.g. `unsupported` for a config it cannot serve
 // SIGTERM stops it, after it saved its state. Everything else the harness checks itself, on arkd's
@@ -170,6 +171,8 @@ export async function launch(
         renewWindow: string;
         maxFee: string;
         offerAddress: string;
+        /** The maker's local API (docs/maker-api.md), if the SUT runs makers that serve it. */
+        makerApi?: string;
       }[]).map((m, i) => ({
         ...m,
         spec: makers[i]!,

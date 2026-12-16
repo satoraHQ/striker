@@ -33,6 +33,7 @@ pub enum Response<T> {
     Err(ApiError),
 }
 
+#[derive(Clone)]
 pub struct Striker {
     host: String,
     port: u16,
@@ -67,6 +68,7 @@ impl Striker {
         method: Method,
         path: &str,
         body: Option<Vec<u8>>,
+        headers: &[(&str, String)],
     ) -> Result<(u16, Bytes)> {
         let go = async {
             let stream = tokio::net::TcpStream::connect((self.host.as_str(), self.port))
@@ -82,6 +84,9 @@ impl Striker {
                 .header(header::HOST, &self.authority);
             if body.is_some() {
                 req = req.header(header::CONTENT_TYPE, "application/json");
+            }
+            for (name, value) in headers {
+                req = req.header(*name, value);
             }
             let req = req
                 .body(Full::new(Bytes::from(body.unwrap_or_default())))
@@ -106,8 +111,9 @@ impl Striker {
         method: Method,
         path: &str,
         body: Option<Vec<u8>>,
+        headers: &[(&str, String)],
     ) -> Result<Response<T>> {
-        let (status, bytes) = self.request(method, path, body).await?;
+        let (status, bytes) = self.request(method, path, body, headers).await?;
         if (200..300).contains(&status) {
             return Ok(Response::Ok(
                 serde_json::from_slice(&bytes).context(format!("{path}: response"))?,
@@ -142,20 +148,47 @@ impl Striker {
 
     pub async fn info(&self) -> Result<wire::Info> {
         Self::ok(
-            self.call(Method::GET, "/v1/info", None).await?,
+            self.call(Method::GET, "/v1/info", None, &[]).await?,
             "GET /v1/info",
         )
     }
 
     pub async fn book(&self, asset: &str) -> Result<wire::Book> {
         let path = format!("/v1/book?base={}&quote={asset}", wire::BTC);
-        Self::ok(self.call(Method::GET, &path, None).await?, "GET /v1/book")
+        Self::ok(
+            self.call(Method::GET, &path, None, &[]).await?,
+            "GET /v1/book",
+        )
     }
 
     /// `POST /v1/offers`; an API error is returned, not raised, so the caller can tell them apart.
     pub async fn submit(&self, sub: &wire::OfferSubmission) -> Result<Response<wire::BookOffer>> {
-        self.call(Method::POST, "/v1/offers", Some(json(sub)?))
+        self.call(Method::POST, "/v1/offers", Some(json(sub)?), &[])
             .await
+    }
+
+    /// `DELETE /v1/offers/<offerId>` (docs/api.md §3.2), signed by the maker key over the offer's
+    /// script and the current time.
+    pub async fn cancel(
+        &self,
+        script: &[u8],
+        keypair: &bitcoin::key::Keypair,
+    ) -> Result<Response<wire::OfferCancelled>> {
+        let timestamp = striker_common::ark::now_ms();
+        let digest = wire::offer_cancel_digest(script, timestamp);
+        let sig = bitcoin::secp256k1::Secp256k1::new()
+            .sign_schnorr(&bitcoin::secp256k1::Message::from_digest(digest), keypair);
+        let path = format!("/v1/offers/{}", hex::encode(script));
+        self.call(
+            Method::DELETE,
+            &path,
+            None,
+            &[
+                ("striker-signature", hex::encode(sig.serialize())),
+                ("striker-timestamp", timestamp.to_string()),
+            ],
+        )
+        .await
     }
 }
 

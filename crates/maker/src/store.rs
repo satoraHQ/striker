@@ -38,6 +38,9 @@ pub struct OfferRow {
     pub units: u64,
     pub state: OfferState,
     pub coin: Option<String>,
+    /// Taken off the market through the local API: not re-signed or re-submitted until replaced
+    /// or resumed.
+    pub paused: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,7 +135,8 @@ impl Store {
 
     pub async fn offer(&self, asset: &str) -> Result<Option<OfferRow>> {
         let row = sqlx::query!(
-            r#"SELECT asset, epoch, striker, renew_window, max_fee, address, sats, units, state, coin
+            r#"SELECT asset, epoch, striker, renew_window, max_fee, address, sats, units, state, coin,
+                      paused
                FROM offers WHERE asset = ?"#,
             asset
         )
@@ -151,6 +155,7 @@ impl Store {
                 units: uint(r.units, "units")?,
                 state: OfferState::parse(&r.state)?,
                 coin: r.coin,
+                paused: r.paused != 0,
             })
         })
         .transpose()
@@ -165,18 +170,20 @@ impl Store {
             int(o.units, "units")?,
         );
         let state = o.state.as_str();
+        let paused = i64::from(o.paused);
         let updated = now();
         sqlx::query!(
             r#"INSERT INTO offers
                  (asset, epoch, striker, renew_window, max_fee, address, sats, units, state, coin,
-                  updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  paused, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT (asset) DO UPDATE SET
                  epoch = excluded.epoch, striker = excluded.striker,
                  renew_window = excluded.renew_window, max_fee = excluded.max_fee,
                  address = excluded.address,
                  sats = excluded.sats, units = excluded.units, state = excluded.state,
-                 coin = excluded.coin, updated_at = excluded.updated_at"#,
+                 coin = excluded.coin, paused = excluded.paused,
+                 updated_at = excluded.updated_at"#,
             o.asset,
             epoch,
             o.striker,
@@ -187,6 +194,7 @@ impl Store {
             units,
             state,
             o.coin,
+            paused,
             updated
         )
         .execute(&self.pool)
@@ -327,6 +335,7 @@ mod tests {
             units: 5,
             state: OfferState::Funding,
             coin: None,
+            paused: false,
         };
         let quote = |expiry| {
             let q = Quote {
@@ -353,6 +362,7 @@ mod tests {
             s.put_offer(&OfferRow {
                 state: OfferState::Resting,
                 coin: Some("t:0".into()),
+                paused: true,
                 ..offer.clone()
             })
             .await
@@ -372,6 +382,7 @@ mod tests {
         let o = s.offer("aa").await.expect("reads").expect("offer");
         assert_eq!(o.state, OfferState::Resting);
         assert_eq!(o.coin.as_deref(), Some("t:0"));
+        assert!(o.paused, "a paused offer stays paused");
         let q = s
             .latest_quote("aa", 2)
             .await
