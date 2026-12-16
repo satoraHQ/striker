@@ -61,6 +61,8 @@ pub mod reason {
     pub const STORE_UNAVAILABLE: &str = "store_unavailable";
     /// Striker restarted before the round settled.
     pub const RESTARTED: &str = "restarted";
+    /// An offer's maker cancelled it (`removal`).
+    pub const CANCELLED: &str = "cancelled";
 }
 
 /// An event queued for the writer.
@@ -104,10 +106,12 @@ impl Events {
                 Some(t.state.as_str().into()),
             ),
             Event::Renewal(_) => ("renewal", None, None),
+            Event::Removal(_) => ("removal", None, None),
         };
         let time = match &event {
             Event::Trade(t) => t.time,
             Event::Renewal(r) => r.time,
+            Event::Removal(r) => r.time,
         };
         let Ok(body) = serde_json::to_string(&event) else {
             return;
@@ -152,6 +156,7 @@ pub fn topics(e: &Event) -> Vec<String> {
     match e {
         Event::Trade(t) => vec![TRADES.into(), offer_topic(&t.offer_id)],
         Event::Renewal(r) => vec![offer_topic(&r.offer_id)],
+        Event::Removal(r) => vec![offer_topic(&r.offer_id)],
     }
 }
 
@@ -290,6 +295,21 @@ impl Striker {
                 new_coin: coin_ref(new),
                 fee: fee.to_string(),
                 txid: commitment.map(|t| t.to_string()).unwrap_or_default(),
+            }),
+            Internal::default(),
+        );
+    }
+
+    /// Reports that `offer` left the book for good, for `closing`'s reason.
+    pub(crate) fn removed(&self, offer: &RestingOffer, closing: crate::book::Closing) {
+        self.events.emit(
+            Event::Removal(wire::RemovalEvent {
+                cursor: 0,
+                time: ark::now_ms(),
+                offer_id: hex::encode(offer.offer.instance.script_pubkey().as_bytes()),
+                reason: closing.reason.into(),
+                coin: coin_ref(offer.coin),
+                txid: closing.txid.map(|t| t.to_string()),
             }),
             Internal::default(),
         );

@@ -169,6 +169,13 @@ impl Striker {
                 .iter_mut()
                 .find(|o| o.offer.instance.script_pubkey() == script)
             {
+                if o.closing.is_some() {
+                    return Err(reject(
+                        409,
+                        "offer_closing",
+                        "the offer is leaving the book (cancelled, or its coin was spent)",
+                    ));
+                }
                 // The same quote again (e.g. a maker that missed its offer in the book while it
                 // was being renewed): nothing changes.
                 if v.signature == o.signature {
@@ -228,6 +235,8 @@ impl Striker {
             prev_tx,
             expires_at: u64::try_from(coin.expires_at).ok().filter(|e| *e > 0),
             renewing: false,
+            closing: None,
+            rested_ms: ark::now_ms(),
         };
         let out = resting.wire();
         {
@@ -261,7 +270,7 @@ impl Striker {
     pub(crate) fn publish_book(&self, offers: &[RestingOffer], asset: &AssetId) {
         let offers = offers
             .iter()
-            .filter(|o| !o.renewing && &o.asset == asset)
+            .filter(|o| o.listed() && &o.asset == asset)
             .map(RestingOffer::wire)
             .collect();
         self.hub

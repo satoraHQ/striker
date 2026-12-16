@@ -282,7 +282,7 @@ impl Striker {
             .map(|&i| {
                 let mut l = st.offers[i].liquidity();
                 // An offer under renewal is not quoted: its coin is held until the batch ends.
-                l.units = if st.offers[i].renewing {
+                l.units = if !st.offers[i].listed() {
                     0
                 } else {
                     l.units.saturating_sub(reserved[i])

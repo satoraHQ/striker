@@ -132,17 +132,61 @@ replaces its quote:
   indexer (`404 unknown_coin` if there is none). From then on Striker tracks the coin through its
   own fills; a later submission for the same offer only replaces the quote, and only with one
   that **expires later** than the current one (`409 stale_quote` otherwise), so an old quote
-  cannot be replayed over a newer one. A maker re-prices by signing a new quote with a later
-  expiry. The old quote stays fillable by anyone who holds it until it expires (the covenant
-  checks only the signature), so makers keep quotes short-lived; an epoch bump voids them all.
+  cannot be replayed over a newer one. A maker re-prices softly by signing a new quote with a
+  later expiry: the old quote stays fillable by anyone who holds it until it expires (the covenant
+  checks only the signature), so makers keep quotes short-lived. To take the liquidity off the
+  market at once, the maker bumps the epoch (§3.2), which voids every quote signed for the old
+  one; to re-price at once, it bumps the epoch and rests the offer at the new epoch's address
+  with a new quote ("replace now").
 - Response `201` (new offer) or `200` (quote replaced) with the offer as the book shows it (§3).
   Errors: `invalid_offer`, `unsupported`, `quote_expired`, `unauthorized`, `unknown_coin`,
-  `stale_quote`.
+  `stale_quote`, `offer_closing` (the offer is leaving the book: cancelled, or its coin spent,
+  §3.2).
 - Striker keeps resting offers in its database: after a restart they are back on the book, each
   on its coin as the indexer then shows it (an offer whose coin is gone leaves the book). The
   maker (`crates/maker`) still re-submits whenever its offer is missing from `GET /v1/book`. An
   offer under renewal is missing too; re-submitting the quote it already rests with returns `200`
   and changes nothing.
+
+### 3.2 Cancelling an offer (makers)
+
+`DELETE /v1/offers/<offerId>` with headers
+
+```
+Striker-Timestamp: <unix ms>
+Striker-Signature: <BIP340 by the maker key over
+                    SHA256("striker/offer-cancel/v1" ‖ offer script ‖ timestamp u64 LE), hex>
+```
+
+**The cancel is the spend, not this request.** A maker takes its liquidity off the market by
+spending the offer's coin through the Owner leaf (`[maker, arkd]`) into the same offer at
+`epoch + 1` (all sats and assets), which voids every quote signed for the old epoch: the fill
+leaves of the new address check the signature under another tag (DESIGN.md §3). It sends that
+spend to arkd at once and tells Striker with this request alongside, best effort. The reference
+maker does both on "cancel now" (docs/maker-api.md).
+
+- `offerId` is the offer's script, hex (§6.1). The signature by the offer's `maker` key
+  authenticates the request (there is no quote to authenticate it by); the offer id in the digest
+  binds it to one maker, epoch and asset.
+- **Replay:** the timestamp must be within 60 s of Striker's clock and later than when Striker
+  booked the offer (on a restart, when it restored it). A captured cancel therefore cannot remove
+  an offer rested again after it was signed, and is useless a minute later. A maker whose clock is
+  far off cannot cancel through this endpoint, but its spend still takes the offer down (below).
+- Striker takes the offer out of the book, matching, RFQ pricing and renewal at once, and forgets
+  it as soon as no round or renewal holds its coin: a round already submitted to arkd races the
+  maker's spend there (one of the two is refused; nothing else happens), and a renewal batch in
+  progress finishes first (arkd refuses the maker's spend of a coin registered in a batch intent,
+  `VTXO_ALREADY_REGISTERED`, until the batch is over). The offer then leaves with a `removal`
+  event (§6.1).
+- Response `200 { "offerId": "…", "state": "removed" | "removing" }` (`removing`: a round or
+  renewal still holds the coin). Errors: `401 unauthorized` (missing or bad signature, a timestamp
+  off Striker's clock or older than the offer), `404 unknown_offer`.
+- **Striker notices a spend by itself:** it watches the coins of the offers it holds on arkd's
+  indexer (every second) and drops an offer whose coin was spent outside its own rounds and
+  renewals (an epoch bump, a withdrawal, an exit), with a `removal` event (`coin_spent`). A lost
+  cancel or a crashed maker leaves no stale offer on the book.
+- "Replace now" is a cancel followed by `POST /v1/offers` at the new epoch's address with a new
+  quote (§3.1): a new offer for Striker.
 
 ## 4. Orders
 
@@ -240,7 +284,7 @@ the new transaction (`{ "type": "rebuilt", "roundId": "…" }`, then a new `sign
 cancelled (`{ "type": "error", "orderId": "…", "error": { "code": "dropped", … } }`) and its key
 rate-limited (not yet implemented). A coin spent elsewhere before the round settles (a double
 spend; Striker checks the indexer before each build and when arkd refuses a round) drops its order
-the same way with code `coin_spent`, and a maker's offer whose coin is gone leaves the book.
+the same way with code `coin_spent`, and a maker's offer whose coin is gone leaves the book (also between rounds, §3.2).
 `{ "type": "expired", "orderId": "…" }` ends an order that found no fill before `ttlMs`.
 
 Orders live only as long as the Striker process and the taker's WebSocket: a restart closes the
@@ -271,7 +315,7 @@ filled, when a fill is final, and can tell a fill from a renewal.
 | ----------------- | --------------------------------------------------------- |
 | `trades`          | every `trade`, on every offer                             |
 | `withdrawals`     | every `withdrawal` (none yet: Striker has no withdrawals) |
-| `offer:<offerId>` | one offer's `trade`, `renewal` and `withdrawal` events    |
+| `offer:<offerId>` | one offer's `trade`, `renewal` and `removal` events       |
 
 - **`offerId`** is the offer's script (`OP_1 <32-byte key>`, hex, 68 chars): the covenant's
   address, which stays the same across fills and renewals. A maker computes it from its terms
@@ -357,6 +401,28 @@ only `fee` sats went to arkd.
 }
 ```
 
+#### `removal`
+
+The offer left Striker's book for good: its maker cancelled it (`DELETE /v1/offers/<offerId>`,
+§3.2; `reason` `cancelled`), or its coin was spent outside Striker's fills and renewals
+(`coin_spent`: an epoch bump, a withdrawal or an exit Striker was not told of, or a spend that
+beat a round). Only on the offer's topic.
+
+```json
+{
+  "type": "removal",
+  "cursor": 44,
+  "time": 1765251234567,
+  "offerId": "5120…",
+  "reason": "cancelled",
+  "coin": { "txid": "…", "vout": 0 },
+  "txid": "<ark txid that spent coin, if Striker saw it>"
+}
+```
+
+`coin` is the coin the offer rested on when it left. A maker's epoch bump is a new offer (another
+`offerId`); resting it is a `POST /v1/offers`.
+
 #### `withdrawal`
 
 Reserved: once a maker can withdraw an offer through Striker, it is reported on `withdrawals` and
@@ -376,6 +442,11 @@ for this API, each checked on arkd's indexer:
   signing (offline, `sdk/ts/test/check.test.ts`); end to end once the Rust Striker has a test
   flag for it.
 - Liveness: one taker never signs; the round is rebuilt and the other taker settles.
+- Cancelling (§3.2, `harness/tests/47-offer-cancel.test.ts`): after "cancel now" a fill with
+  the old quote is refused by arkd; a cancel racing a round (either wins, nothing lost); a cancel
+  during a renewal fires on the renewed coin right after the batch; "replace now" rests at the new
+  epoch and fills at the new price; unauthorised, stale and unknown cancels are refused; an offer
+  whose coin is spent without a cancel leaves the book with a `removal` event.
 - Events (§6.1, `harness/tests/90-events.test.ts`): a fill is reported `matched`, `submitted`,
   `settled` under one `tradeId`; a taker that does not sign gives `matched`, `failed`; a renewal
   gives a `renewal` event and no trade; a reconnect with `since`, also after a restart, replays
