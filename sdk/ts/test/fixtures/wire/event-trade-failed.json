@@ -17,7 +17,7 @@
     "units": "4950000"
   },
   "sats": "49950",
-  "side": "sellBtc",
+  "side": "buyBtc",
   "state": "failed",
   "time": 1765251234567,
   "tradeId": "r1:0",

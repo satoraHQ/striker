@@ -31,6 +31,7 @@ test('the client messages the SDK types describe are the ones Striker parses', (
   const PSBT = 'cHNidP8BAAoCAAAAAAAAAAAAAAA=';
   const sent: Record<string, ClientMessage> = {
     'client-subscribe': { type: 'subscribe', topics: ['order:o1', 'trades'], since: 6 },
+    'client-subscribe-no-since': { type: 'subscribe', topics: ['order:o1'] },
     'client-signature': {
       type: 'signature',
       roundId: 'r1',

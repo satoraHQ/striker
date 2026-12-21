@@ -43,7 +43,7 @@ fn offer() -> BookOffer {
             units: "4950000000".into(),
         },
         quotes: vec![BookQuote {
-            side: "sellBtc".into(),
+            side: "buyBtc".into(),
             rate: Rate {
                 num: "99000".into(),
                 den: "1".into(),
@@ -63,7 +63,7 @@ fn trade(state: TradeState) -> TradeEvent {
         time: 1765251234567,
         trade_id: "r1:0".into(),
         offer_id: OFFER.into(),
-        side: "sellBtc".into(),
+        side: "buyBtc".into(),
         asset_id: ASSET.into(),
         state,
         sats: "49950".into(),
@@ -94,18 +94,79 @@ fn to_json<T: serde::Serialize>(value: &T) -> Value {
 
 /// Server → client, written from the Rust types.
 fn server_fixtures() -> Vec<(&'static str, Value)> {
-    let settled = TradeEvent {
+    let submitted = TradeEvent {
         txid: Some(TXID2.into()),
         old_coin: Some(coin(TXID, 0)),
         new_coin: Some(coin(TXID2, 1)),
-        ..trade(TradeState::Settled)
+        ..trade(TradeState::Submitted)
+    };
+    let settled = TradeEvent {
+        state: TradeState::Settled,
+        ..submitted.clone()
     };
     let failed = TradeEvent {
         reason: Some("coin_spent".into()),
         message: Some("the taker's coin was spent elsewhere".into()),
         ..trade(TradeState::Failed)
     };
-    vec![
+    let messages = [
+        ServerMessage::Sign {
+            round_id: "r1".into(),
+            order_id: "o1".into(),
+            ark_tx: PSBT.into(),
+            checkpoints: BTreeMap::from([("0".into(), PSBT.into()), ("2".into(), PSBT.into())]),
+            fill: Fill {
+                sold: "50000".into(),
+                received: "4945050000".into(),
+                fee: "50".into(),
+                makers: vec![KEY2.into()],
+            },
+            deadline: 1765251239567,
+        },
+        ServerMessage::Book {
+            offers: vec![offer()],
+        },
+        ServerMessage::Settled {
+            order_id: "o1".into(),
+            ark_txid: TXID2.into(),
+        },
+        ServerMessage::Rebuilt {
+            round_id: "r1".into(),
+        },
+        ServerMessage::Expired {
+            order_id: "o1".into(),
+        },
+        ServerMessage::Error {
+            order_id: Some("o1".into()),
+            error: ApiError {
+                code: "dropped".into(),
+                message: "did not sign by the deadline".into(),
+            },
+        },
+        ServerMessage::Error {
+            order_id: None,
+            error: ApiError {
+                code: "invalid_message".into(),
+                message: "unknown topic".into(),
+            },
+        },
+    ];
+    let events = [
+        Event::Trade(Box::new(trade(TradeState::Matched))),
+        Event::Trade(Box::new(submitted)),
+        Event::Trade(Box::new(settled)),
+        Event::Trade(Box::new(failed)),
+        Event::Renewal(RenewalEvent {
+            cursor: 8,
+            time: 1765251300000,
+            offer_id: OFFER.into(),
+            old_coin: coin(TXID2, 1),
+            new_coin: coin(TXID, 0),
+            fee: "120".into(),
+            txid: TXID.into(),
+        }),
+    ];
+    let mut fixtures = vec![
         (
             "info",
             to_json(&Info {
@@ -142,92 +203,48 @@ fn server_fixtures() -> Vec<(&'static str, Value)> {
                 offers: vec![offer()],
             }),
         ),
-        (
-            "server-sign",
-            to_json(&ServerMessage::Sign {
-                round_id: "r1".into(),
-                order_id: "o1".into(),
-                ark_tx: PSBT.into(),
-                checkpoints: BTreeMap::from([("0".into(), PSBT.into()), ("2".into(), PSBT.into())]),
-                fill: Fill {
-                    sold: "50000".into(),
-                    received: "4945050000".into(),
-                    fee: "50".into(),
-                    makers: vec![KEY2.into()],
-                },
-                deadline: 1765251239567,
-            }),
-        ),
-        (
-            "server-book",
-            to_json(&ServerMessage::Book {
-                offers: vec![offer()],
-            }),
-        ),
-        (
-            "server-settled",
-            to_json(&ServerMessage::Settled {
-                order_id: "o1".into(),
-                ark_txid: TXID2.into(),
-            }),
-        ),
-        (
-            "server-rebuilt",
-            to_json(&ServerMessage::Rebuilt {
-                round_id: "r1".into(),
-            }),
-        ),
-        (
-            "server-expired",
-            to_json(&ServerMessage::Expired {
-                order_id: "o1".into(),
-            }),
-        ),
-        (
-            "server-error",
-            to_json(&ServerMessage::Error {
-                order_id: Some("o1".into()),
-                error: ApiError {
-                    code: "dropped".into(),
-                    message: "did not sign by the deadline".into(),
-                },
-            }),
-        ),
-        (
-            "server-error-no-order",
-            to_json(&ServerMessage::Error {
-                order_id: None,
-                error: ApiError {
-                    code: "invalid_message".into(),
-                    message: "unknown topic".into(),
-                },
-            }),
-        ),
-        (
-            "event-trade-matched",
-            to_json(&Event::Trade(Box::new(trade(TradeState::Matched)))),
-        ),
-        (
-            "event-trade-settled",
-            to_json(&Event::Trade(Box::new(settled))),
-        ),
-        (
-            "event-trade-failed",
-            to_json(&Event::Trade(Box::new(failed))),
-        ),
-        (
-            "event-renewal",
-            to_json(&Event::Renewal(RenewalEvent {
-                cursor: 8,
-                time: 1765251300000,
-                offer_id: OFFER.into(),
-                old_coin: coin(TXID2, 1),
-                new_coin: coin(TXID, 0),
-                fee: "120".into(),
-                txid: TXID.into(),
-            })),
-        ),
-    ]
+    ];
+    fixtures.extend(messages.iter().map(|m| (server_name(m), to_json(m))));
+    fixtures.extend(events.iter().map(|e| (event_name(e), to_json(e))));
+    fixtures
+}
+
+// The fixture names below match without wildcard arms, so a new wire variant does not compile
+// until it is named here; give it a sample above at the same time.
+
+fn server_name(m: &ServerMessage) -> &'static str {
+    match m {
+        ServerMessage::Sign { .. } => "server-sign",
+        ServerMessage::Book { .. } => "server-book",
+        ServerMessage::Settled { .. } => "server-settled",
+        ServerMessage::Rebuilt { .. } => "server-rebuilt",
+        ServerMessage::Expired { .. } => "server-expired",
+        ServerMessage::Error {
+            order_id: Some(_), ..
+        } => "server-error",
+        ServerMessage::Error { order_id: None, .. } => "server-error-no-order",
+    }
+}
+
+fn event_name(e: &Event) -> &'static str {
+    match e {
+        Event::Trade(t) => match t.state {
+            TradeState::Matched => "event-trade-matched",
+            TradeState::Submitted => "event-trade-submitted",
+            TradeState::Settled => "event-trade-settled",
+            TradeState::Failed => "event-trade-failed",
+        },
+        Event::Renewal(_) => "event-renewal",
+    }
+}
+
+fn client_name(m: &ClientMessage) -> &'static str {
+    match m {
+        ClientMessage::Subscribe { since: Some(_), .. } => "client-subscribe",
+        ClientMessage::Subscribe { since: None, .. } => "client-subscribe-no-since",
+        ClientMessage::Signature { .. } => "client-signature",
+        ClientMessage::Refuse { .. } => "client-refuse",
+    }
 }
 
 /// Client → server. `ClientMessage` only deserializes, so these are written out here and
@@ -237,6 +254,10 @@ fn client_fixtures() -> Vec<(&'static str, Value)> {
         (
             "client-subscribe",
             json!({ "type": "subscribe", "topics": ["order:o1", "trades"], "since": 6 }),
+        ),
+        (
+            "client-subscribe-no-since",
+            json!({ "type": "subscribe", "topics": ["order:o1"] }),
         ),
         (
             "client-signature",
@@ -305,11 +326,21 @@ fn client_fixtures_parse() {
             .unwrap();
         serde_json::from_value::<ClientMessage>(value).unwrap()
     };
+    for (name, _) in client_fixtures() {
+        assert_eq!(client_name(&parse(name)), name);
+    }
     let ClientMessage::Subscribe { topics, since } = parse("client-subscribe") else {
         panic!("client-subscribe is not a subscribe");
     };
     assert_eq!(topics, ["order:o1", "trades"]);
     assert_eq!(since, Some(6));
+    let ClientMessage::Subscribe { topics, since } = parse("client-subscribe-no-since") else {
+        panic!("client-subscribe-no-since is not a subscribe");
+    };
+    assert_eq!(
+        (topics.as_slice(), since),
+        (["order:o1".to_string()].as_slice(), None)
+    );
 
     let ClientMessage::Signature {
         round_id,
