@@ -85,6 +85,8 @@ export interface LaunchConfig {
 export type Malicious = 'underpay-asset' | 'underpay-sats' | 'redirect' | 'drop';
 
 export interface MakerSpec {
+  /** Default: the asset `launch` is given. */
+  asset?: Awaited<ReturnType<typeof issueAsset>>;
   rate: { num: bigint; den: bigint };
   offerSats: bigint;
   offerUnits: bigint;
@@ -129,7 +131,7 @@ export async function launch(
     },
     makers: makers.map(m => ({
       secretHex: hex(freshSecret()),
-      assetId: asset.assetId,
+      assetId: (m.asset ?? asset).assetId,
       rate: { num: String(m.rate.num), den: String(m.rate.den) },
       offer: { sats: String(m.offerSats), assetUnits: String(m.offerUnits) },
       minFill: String(m.minFill ?? 1n),
@@ -148,7 +150,10 @@ export async function launch(
     // Each maker wallet gets its offer's sats plus headroom for fees and the asset carrier coin.
     await Promise.all(
       makers.map((m, i) =>
-        fund(env, wallets.makers[i].address, m.offerSats + 20_000n, { issuer: asset, units: m.offerUnits })
+        fund(env, wallets.makers[i].address, m.offerSats + 20_000n, {
+          issuer: m.asset ?? asset,
+          units: m.offerUnits,
+        })
       ),
     );
     const ready = await p.next('ready', undefined, 120_000);
