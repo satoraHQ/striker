@@ -55,6 +55,8 @@ export async function trade(p: TradeParams): Promise<TradeResult> {
     nonce: hex(randomBytes(16)),
   };
   const own = [ArkAddress.decode(p.payout).pkScript, ArkAddress.decode(p.change).pkScript];
+  // Before connecting: a wallet may prompt, and the socket would sit idle while it waits.
+  const order = await signOrder(body, p.signer);
 
   let orderId = '';
   let checked: { sold: bigint; received: bigint } | undefined;
@@ -103,7 +105,7 @@ export async function trade(p: TradeParams): Promise<TradeResult> {
   }
 
   try {
-    orderId = await client.placeOrder(await signOrder(body, p.signer));
+    orderId = await client.placeOrder(order);
     ws.send({ type: 'subscribe', topics: [`order:${orderId}`] });
     for (const m of pending.splice(0)) void handle(m);
     return await done;
