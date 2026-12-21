@@ -55,7 +55,11 @@ export async function signOrder(
 
 export function verifyOrder(order: Order): boolean {
   const { signature, ...body } = order;
-  return verifies(signature, orderDigest(body), order.key);
+  try {
+    return verifies(signature, orderDigest(body), order.key);
+  } catch {
+    return false; // a body canonical JSON cannot encode, such as a fractional number
+  }
 }
 
 export const signCancel = async (orderId: string, signer: Pick<Signer, 'xOnlyPublicKey' | 'signMessage'>) =>

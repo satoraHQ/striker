@@ -42,6 +42,7 @@ test('an order verifies under its key and fails after any change', async () => {
   assert.ok(!verifyOrder({ ...order, payout: 'tark1evil' }));
   assert.equal(verifyOrder({ ...order, signature: 'abc' }), false);
   assert.equal(verifyOrder({ ...order, key: 'zz'.repeat(32) }), false);
+  assert.equal(verifyOrder({ ...order, ttlMs: 1.5 }), false);
   await assert.rejects(signOrder({ ...body, key: '11'.repeat(32) }, signer), /not the signing key/);
 });
 
