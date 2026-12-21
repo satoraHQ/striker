@@ -148,7 +148,7 @@ test(
     const client = silent.client(s.api);
     const { signOrder } = await import('@satora/striker-sdk');
     const coins = await silent.coins();
-    await client.placeOrder(signOrder({
+    const order = await signOrder({
       market: { base: BTC, quote: usd.assetId },
       sell: BTC,
       amount: { exact: 'in', value: SELL.toString() },
@@ -165,7 +165,8 @@ test(
       ttlMs: 30_000,
       key: Buffer.from(await silent.identity.xOnlyPublicKey()).toString('hex'),
       nonce: Buffer.from(freshSecret().slice(0, 16)).toString('hex'),
-    }, silent.secret));
+    }, silent.identity);
+    await client.placeOrder(order);
     const r = await buyUsd(s.api);
     assert.match(r.arkTxid, /^[0-9a-f]{64}$/);
     assert.equal((await holdings(env, silent.address, usd.assetId)).asset, 0n, 'the silent taker got nothing');

@@ -14,6 +14,7 @@ import {
 } from '@arkade-os/sdk';
 import { SigHash, TaprootControlBlock } from '@scure/btc-signer';
 import { hex, unhex } from './encoding.js';
+import type { Signer } from './order.js';
 import { type AssetRef, BTC, type OrderBody } from './types.js';
 
 /** One of the taker's coins as its wallet knows it: value and assets, tree and spend leaf. */
@@ -172,7 +173,7 @@ export function checkFill(
 export async function signFill(
   arkTx: Transaction,
   checked: CheckedFill,
-  signer: { sign(tx: Transaction, inputIndexes?: number[]): Promise<Transaction> },
+  signer: Pick<Signer, 'sign'>,
 ) {
   const signedArk = await signer.sign(arkTx, checked.inputs.map(i => i.index));
   const checkpoints: Record<string, Transaction> = {};

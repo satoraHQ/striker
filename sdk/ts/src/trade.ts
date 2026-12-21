@@ -1,18 +1,18 @@
 // `trade()`: one order from placement to settlement, checking the settlement before signing it.
-import { ArkAddress, SingleKey, Transaction } from '@arkade-os/sdk';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { ArkAddress, Transaction } from '@arkade-os/sdk';
 import { randomBytes } from '@noble/hashes/utils.js';
 import { checkFill, FillRefused, signFill, type TakerCoin } from './check.js';
 import { StrikerClient, StrikerError } from './client.js';
 import { base64, hex, unbase64 } from './encoding.js';
-import { signOrder } from './order.js';
+import { type Signer, signOrder } from './order.js';
 import type { OrderBody, Rate, ServerMessage, SignRequest } from './types.js';
 
 export interface TradeParams {
   api: string;
   /** The operator's checkpoint tapscript (hex), read from arkd's `/v1/info`, not from Striker. */
   checkpointTapscript: string;
-  secret: Uint8Array;
+  /** Signs the order and the settlement; its x-only key must be in every coin's `leaf`. */
+  signer: Signer;
   coins: TakerCoin[];
   market: { base: string; quote: string };
   sell: string;
@@ -36,7 +36,6 @@ export interface TradeResult {
 /** Places one order and follows it to settlement; rejects on refusal, expiry or error. */
 export async function trade(p: TradeParams): Promise<TradeResult> {
   const client = new StrikerClient(p.api);
-  const identity = SingleKey.fromPrivateKey(p.secret);
   const body: OrderBody = {
     market: p.market,
     sell: p.sell,
@@ -52,7 +51,7 @@ export async function trade(p: TradeParams): Promise<TradeResult> {
     payout: p.payout,
     change: p.change,
     ttlMs: p.ttlMs ?? 10_000,
-    key: hex(schnorr.getPublicKey(p.secret)),
+    key: hex(await p.signer.xOnlyPublicKey()),
     nonce: hex(randomBytes(16)),
   };
   const own = [ArkAddress.decode(p.payout).pkScript, ArkAddress.decode(p.change).pkScript];
@@ -82,7 +81,7 @@ export async function trade(p: TradeParams): Promise<TradeResult> {
           return fail(e);
         }
         checked = c;
-        const signed = await signFill(arkTx, c, identity);
+        const signed = await signFill(arkTx, c, p.signer);
         ws.send({
           type: 'signature',
           roundId: m.roundId,
@@ -104,7 +103,7 @@ export async function trade(p: TradeParams): Promise<TradeResult> {
   }
 
   try {
-    orderId = await client.placeOrder(signOrder(body, p.secret));
+    orderId = await client.placeOrder(await signOrder(body, p.signer));
     ws.send({ type: 'subscribe', topics: [`order:${orderId}`] });
     for (const m of pending.splice(0)) void handle(m);
     return await done;

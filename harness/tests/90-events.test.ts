@@ -210,7 +210,7 @@ test('a round whose taker does not sign is reported matched, failed', { timeout:
   const sub = await subscribe(s.api, ['trades']);
   const silent = await takerB(env, SELL + 20_000n);
   // Placed and never signed: Striker drops it at the signing deadline (5 s).
-  await silent.client(s.api).placeOrder(signOrder(await orderBody(silent), silent.secret));
+  await silent.client(s.api).placeOrder(await signOrder(await orderBody(silent), silent.identity));
 
   await sub.until('failed');
   await sleep(1_000);

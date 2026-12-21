@@ -161,7 +161,7 @@ async function signBlindly(b: TakerB, api: string): Promise<string> {
     let ws: Socket | undefined;
     client.connect(m => (ws && orderId ? void handle(m, ws).catch(reject) : pending.push(m))).then(async w => {
       ws = w;
-      orderId = await client.placeOrder(signOrder(body, b.secret));
+      orderId = await client.placeOrder(await signOrder(body, b.identity));
       w.send({ type: 'subscribe', topics: [`order:${orderId}`] });
       for (const m of pending.splice(0)) void handle(m, ws!).catch(reject);
     }).catch(reject);

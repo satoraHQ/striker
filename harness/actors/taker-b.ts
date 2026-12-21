@@ -4,8 +4,7 @@ import { StrikerClient, type TakerCoin, trade, type TradeParams } from '@satora/
 import { coinsAt, type Env, faucet, freshSecret, harnessWallet, waitFor } from '../env.js';
 
 export async function takerB(env: Env, sats: bigint) {
-  const secret = freshSecret();
-  const w = await harnessWallet(env, secret);
+  const w = await harnessWallet(env, freshSecret());
   faucet(w.address, sats);
   await waitFor(async () => (await coinsAt(env, w.address)).length > 0 || undefined, 'taker B funding');
   const script = w.wallet.offchainTapscript;
@@ -16,18 +15,17 @@ export async function takerB(env: Env, sats: bigint) {
 
   return {
     ...w,
-    secret,
     coins,
     /** Trades once through the API; payout and change go to the wallet's own address. */
     async trade(
       api: string,
-      p: Omit<TradeParams, 'api' | 'checkpointTapscript' | 'secret' | 'coins' | 'payout' | 'change'>,
+      p: Omit<TradeParams, 'api' | 'checkpointTapscript' | 'signer' | 'coins' | 'payout' | 'change'>,
     ) {
       return trade({
         ...p,
         api,
         checkpointTapscript: env.info.checkpointTapscript,
-        secret,
+        signer: w.identity,
         coins: await coins(),
         payout: w.address,
         change: w.address,

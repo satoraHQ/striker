@@ -1,5 +1,5 @@
 // HTTP + WebSocket client for the Striker API v1 (docs/api.md).
-import { signCancel } from './order.js';
+import { signCancel, type Signer } from './order.js';
 import type { Book, ClientMessage, Info, Order, ServerMessage } from './types.js';
 
 export class StrikerError extends Error {
@@ -41,9 +41,9 @@ export class StrikerClient {
   async placeOrder(order: Order) {
     return (await this.request<{ orderId: string }>('POST', '/v1/orders', order)).orderId;
   }
-  async cancel(orderId: string, secret: Uint8Array) {
+  async cancel(orderId: string, signer: Pick<Signer, 'xOnlyPublicKey' | 'signMessage'>) {
     await this.request('DELETE', `/v1/orders/${encodeURIComponent(orderId)}`, undefined, {
-      'Striker-Signature': signCancel(orderId, secret),
+      'Striker-Signature': await signCancel(orderId, signer),
     });
   }
 
