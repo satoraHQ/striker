@@ -1,0 +1,35 @@
+{
+  "offers": [
+    {
+      "asset": "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b0000",
+      "coin": {
+        "sats": "100000",
+        "txid": "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b",
+        "units": "4950000000",
+        "vout": 0
+      },
+      "epoch": "1",
+      "maker": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+      "quotes": [
+        {
+          "expiry": "1765251234",
+          "floor": "1000000",
+          "message": "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "minFill": "1000",
+          "rate": {
+            "den": "1",
+            "num": "99000"
+          },
+          "side": "sellBtc",
+          "signature": "e907831f80848d1069a5371b402410364bdf1c5f8307b0084c55f1ce2dca821525f66a4a85ea8b71e482a74f382d2ce5ebeee8fdb2172f477df4900d310536c0"
+        }
+      ],
+      "renew": {
+        "maxFee": "500",
+        "striker": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        "window": "86400"
+      }
+    }
+  ],
+  "type": "book"
+}

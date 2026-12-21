@@ -1,0 +1,26 @@
+{
+  "assetId": "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b0000",
+  "cursor": 7,
+  "message": "the taker's coin was spent elsewhere",
+  "offerId": "5120c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+  "quote": {
+    "expiry": "1765251234",
+    "quoteId": "0e3e2357e806b6cdb1f70b54c3a3a17b6714ee1f0e68bebb44a74b1efd512098",
+    "rate": {
+      "den": "1",
+      "num": "99000"
+    }
+  },
+  "reason": "coin_spent",
+  "remaining": {
+    "sats": "149950",
+    "units": "4950000"
+  },
+  "sats": "49950",
+  "side": "sellBtc",
+  "state": "failed",
+  "time": 1765251234567,
+  "tradeId": "r1:0",
+  "type": "trade",
+  "units": "4945050000"
+}

@@ -1,0 +1,29 @@
+{
+  "fee": {
+    "address": "tark1qq",
+    "bps": 10,
+    "sats": "0"
+  },
+  "markets": [
+    {
+      "base": "btc",
+      "minOrder": "1000",
+      "quote": "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b0000"
+    }
+  ],
+  "network": "regtest",
+  "operator": {
+    "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+    "url": "http://localhost:7070"
+  },
+  "round": {
+    "signTimeoutMs": 5000,
+    "windowMs": 200
+  },
+  "striker": {
+    "cosigner": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+    "pubkey": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+    "renewWindow": "86400"
+  },
+  "version": "1"
+}

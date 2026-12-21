@@ -446,20 +446,4 @@ mod tests {
             assert_eq!(parse_amount(bad), None, "{bad:?}");
         }
     }
-
-    #[test]
-    fn messages_match_the_typescript_types() {
-        let m = ServerMessage::Settled {
-            order_id: "o".into(),
-            ark_txid: "t".into(),
-        };
-        assert_eq!(
-            serde_json::to_string(&m).unwrap(),
-            r#"{"type":"settled","orderId":"o","arkTxid":"t"}"#
-        );
-        let c: ClientMessage =
-            serde_json::from_str(r#"{"type":"refuse","roundId":"r","orderId":"o","reason":"x"}"#)
-                .unwrap();
-        assert!(matches!(c, ClientMessage::Refuse { .. }));
-    }
 }

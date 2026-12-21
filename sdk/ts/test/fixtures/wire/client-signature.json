@@ -1,0 +1,10 @@
+{
+  "arkTx": "cHNidP8BAAoCAAAAAAAAAAAAAAA=",
+  "checkpoints": {
+    "0": "cHNidP8BAAoCAAAAAAAAAAAAAAA=",
+    "2": "cHNidP8BAAoCAAAAAAAAAAAAAAA="
+  },
+  "orderId": "o1",
+  "roundId": "r1",
+  "type": "signature"
+}
