@@ -22,6 +22,8 @@ pub const POLL_SECS: u64 = 5;
 /// Default cap, in sats, on what a renewal of the offer may pay arkd as intent fee: Ark Labs'
 /// wallet uses the same for its delegated renewals.
 pub const MAX_FEE: u64 = 1000;
+/// Default address of the maker's local API (docs/maker-api.md): localhost only.
+pub const API_ADDR: &str = "127.0.0.1:7171";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -39,6 +41,9 @@ pub struct File {
     /// expires and the offer then leaves Striker's book; a price change still re-signs.
     pub refresh_quotes: Option<bool>,
     pub poll_secs: Option<u64>,
+    /// Where the local API listens (default `127.0.0.1:7171`; port 0 picks a free one). It has no
+    /// authentication: keep it on localhost.
+    pub api_addr: Option<String>,
     pub offers: Vec<OfferFile>,
 }
 
@@ -67,6 +72,7 @@ pub struct Config {
     pub quote_ttl_secs: u64,
     pub refresh_quotes: bool,
     pub poll_secs: u64,
+    pub api_addr: std::net::SocketAddr,
     pub offers: Vec<OfferConfig>,
 }
 
@@ -155,6 +161,12 @@ impl Config {
             quote_ttl_secs,
             refresh_quotes,
             poll_secs: f.poll_secs.unwrap_or(POLL_SECS).max(1),
+            api_addr: f
+                .api_addr
+                .as_deref()
+                .unwrap_or(API_ADDR)
+                .parse()
+                .context("apiAddr: not an ip:port")?,
             offers,
         })
     }
@@ -183,6 +195,10 @@ mod tests {
         assert_eq!(c.offers[0].price.rate_den, 100_000);
         assert_eq!(c.offers[0].units, 5);
         assert_eq!(c.offers[0].max_fee, MAX_FEE);
+        assert_eq!(c.api_addr.to_string(), API_ADDR);
+        let c = Config::parse(&config(r#""apiAddr":"127.0.0.1:0","#)).expect("parses");
+        assert_eq!(c.api_addr.port(), 0);
+        assert!(Config::parse(&config(r#""apiAddr":"localhost","#)).is_err());
     }
 
     #[test]

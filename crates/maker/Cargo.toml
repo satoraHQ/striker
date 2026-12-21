@@ -8,6 +8,9 @@ description = "A Striker maker: rests liquidity in offer covenants (contracts/of
 [dependencies]
 ark-core.workspace = true
 ark-grpc.workspace = true
+# The local API (src/local.rs, docs/maker-api.md): the axum Striker serves its API with, so no new
+# crate in the tree.
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 bitcoin = { version = "=0.32.102", features = ["base64", "rand-std"] }
 hex = "=0.4.3"
 # Plain HTTP/1.1 to Striker's API. hyper, hyper-util and http-body-util are already in the tree

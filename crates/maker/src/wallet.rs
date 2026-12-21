@@ -176,6 +176,49 @@ impl Maker {
         Ok(OutPoint::new(txid, 0))
     }
 
+    /// Moves the offer's coin through its Owner leaf (`[maker, arkd]`) into `to`, whole: every sat
+    /// and asset. With `to` the same offer at the next epoch this is an epoch bump, which voids
+    /// every quote signed for `from` (DESIGN.md §3). Returns the new coin.
+    pub async fn bump(
+        &self,
+        client: &ark_grpc::Client,
+        info: &Info,
+        from: &Offer,
+        coin: &Coin,
+        to: &Offer,
+    ) -> Result<OutPoint> {
+        let (owner, control) = from.instance.leaf("owner").context("offer owner leaf")?;
+        let input = VtxoInput::new(
+            owner,
+            None,
+            control,
+            from.instance
+                .leaves
+                .iter()
+                .map(|(_, s)| s.clone())
+                .collect(),
+            from.instance.script_pubkey(),
+            coin.amount,
+            coin.outpoint,
+            coin.assets.clone(),
+        );
+        let receivers = [SendReceiver {
+            address: to.instance.address(),
+            amount: coin.amount,
+            assets: coin.assets.clone(),
+        }];
+        let mut built = build_asset_send_transactions(&receivers, &self.address(), &[input], info)
+            .context("epoch bump tx")?;
+        sign_ark_transaction(ark::signer(&self.keypair), &mut built.ark_tx, 0)
+            .context("sign epoch bump")?;
+        for cp in &mut built.checkpoint_txs {
+            sign_checkpoint_transaction(ark::signer(&self.keypair), cp)
+                .context("sign checkpoint")?;
+        }
+        let txid = ark::submit_and_finalize(client, built.ark_tx, built.checkpoint_txs).await?;
+        Ok(OutPoint::new(txid, 0))
+    }
+
     /// Signs `quote` for `offer`: the 40-byte quote message and its BIP340 signature.
     pub fn sign(&self, offer: &Offer, quote: &Quote) -> Result<(Vec<u8>, schnorr::Signature)> {
         sign_quote(&offer.quote_terms, quote, &self.keypair, &rand_aux()).context("sign quote")

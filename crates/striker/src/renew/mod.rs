@@ -181,7 +181,7 @@ impl Striker {
                 .offers
                 .iter()
                 .zip(&reserved)
-                .filter(|(o, _)| !o.renewing)
+                .filter(|(o, _)| o.listed())
                 .filter_map(|(o, r)| {
                     let key = o.offer.instance.script_pubkey();
                     let retry_at = st
@@ -278,7 +278,7 @@ impl Striker {
             .values()
             .any(|s| s.state.reserves() && s.allocation.offer == i);
         let o = &st.offers[i];
-        if o.renewing || reserved || st.round_offers.contains(key) {
+        if !o.listed() || reserved || st.round_offers.contains(key) {
             return None;
         }
         let expires_at = o.expires_at?;
@@ -441,6 +441,8 @@ impl Striker {
             }
         };
         self.publish_book(&st.offers, &target.asset);
+        // A maker that cancelled the offer during the batch: it leaves now, on the renewed coin.
+        self.sweep_offers(st);
         drop(guard);
         self.log(line);
     }
@@ -549,6 +551,7 @@ impl Striker {
         {
             self.publish_book(&st.offers, &asset);
         }
+        self.sweep_offers(&mut st);
         drop(st);
         self.log(line);
         Ok(())

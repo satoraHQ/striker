@@ -45,6 +45,7 @@ pub fn router(striker: Arc<Striker>) -> Router {
         .route("/v1/info", get(info))
         .route("/v1/book", get(book))
         .route("/v1/offers", post(submit_offer))
+        .route("/v1/offers/{id}", delete(cancel_offer))
         .route("/v1/orders", post(place_order))
         .route("/v1/orders/{id}", delete(cancel_order))
         .route("/v1/ws", get(ws))
@@ -139,6 +140,65 @@ async fn submit_offer(
         StatusCode::OK
     };
     Ok((status, Json(offer)))
+}
+
+/// How far a cancel's timestamp may be from Striker's clock (ms).
+const CANCEL_CLOCK_SKEW_MS: u64 = 60_000;
+
+/// `DELETE /v1/offers/<offerId>` (docs/api.md §3.2): authenticated by the maker key over the
+/// offer id and a fresh timestamp, which must be later than when Striker booked the offer.
+async fn cancel_offer(
+    State(s): State<Arc<Striker>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<wire::OfferCancelled>, Rejection> {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| order::reject(401, "unauthorized", format!("missing {name}")))
+    };
+    let sig = header("striker-signature")?;
+    let timestamp = wire::parse_amount(header("striker-timestamp")?)
+        .ok_or_else(|| order::reject(401, "unauthorized", "Striker-Timestamp: not unix ms"))?;
+    let id = id.to_ascii_lowercase();
+    let script = hex::decode(&id)
+        .map(bitcoin::ScriptBuf::from_bytes)
+        .map_err(|_| order::reject(404, "unknown_offer", "no such offer"))?;
+    let (maker, rested_ms) = lock(&s.state)
+        .offers
+        .iter()
+        .find(|o| o.offer.instance.script_pubkey() == script)
+        .map(|o| (o.offer.quote_terms.maker, o.rested_ms))
+        .ok_or_else(|| order::reject(404, "unknown_offer", "no such offer"))?;
+    order::verify(
+        sig,
+        &wire::offer_cancel_digest(script.as_bytes(), timestamp),
+        &maker,
+    )
+    .map_err(|e| order::reject(401, "unauthorized", e))?;
+    if timestamp.abs_diff(ark::now_ms()) > CANCEL_CLOCK_SKEW_MS {
+        return Err(order::reject(
+            401,
+            "unauthorized",
+            "Striker-Timestamp is more than 60 s off Striker's clock",
+        ));
+    }
+    if timestamp <= rested_ms {
+        return Err(order::reject(
+            401,
+            "unauthorized",
+            "the cancel is older than the offer it names",
+        ));
+    }
+    let removed = s
+        .cancel_offer(&script)
+        .ok_or_else(|| order::reject(404, "unknown_offer", "no such offer"))?;
+    s.log(format!("offer of maker {maker} cancelled"));
+    Ok(Json(wire::OfferCancelled {
+        offer_id: id,
+        state: if removed { "removed" } else { "removing" }.into(),
+    }))
 }
 
 async fn place_order(

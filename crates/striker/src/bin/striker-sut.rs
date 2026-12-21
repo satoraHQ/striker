@@ -323,6 +323,7 @@ async fn run() -> Result<()> {
     tokio::spawn(striker.clone().watch(Duration::from_millis(250)));
     tokio::spawn(striker.clone().serve_rfq(cfg.relays.clone()));
     tokio::spawn(striker.clone().renew_offers());
+    tokio::spawn(striker.clone().watch_offers(Duration::from_secs(1)));
     tokio::spawn(striker.clone().persist(Duration::from_millis(200)));
 
     // Makers are `striker-maker` processes resting their offers through the API.
@@ -347,6 +348,7 @@ async fn run() -> Result<()> {
             "renewWindow": r["renewWindow"],
             "maxFee": r["maxFee"],
             "offerAddress": r["offerAddress"],
+            "makerApi": m.api,
         }));
     }
 
@@ -373,6 +375,8 @@ struct MakerProcess {
     _child: tokio::process::Child,
     events: mpsc::UnboundedReceiver<Value>,
     label: String,
+    /// The maker's local API (docs/maker-api.md), once it reported it.
+    api: Option<String>,
 }
 
 impl MakerProcess {
@@ -406,6 +410,8 @@ impl MakerProcess {
                 None => 3_600,
             },
             "refreshQuotes": m.quote_ttl_secs.is_none(),
+            // Its local API, on a free port: reported in `ready` as `makerApi`.
+            "apiAddr": "127.0.0.1:0",
             "offers": [offer],
         });
         let path = dir.join(format!("maker-{i}.json"));
@@ -453,16 +459,25 @@ impl MakerProcess {
             _child: child,
             events,
             label,
+            api: None,
         })
     }
 
-    /// The maker's next event, which must be `name`.
+    /// The maker's next event, which must be `name` (its `api` event is recorded on the way).
     async fn next(&mut self, name: &str) -> Result<Value> {
-        let e = self
+        let mut e = self
             .events
             .recv()
             .await
             .context(format!("{} exited before \"{name}\"", self.label))?;
+        while e["event"] == "api" {
+            self.api = e["url"].as_str().map(String::from);
+            e = self
+                .events
+                .recv()
+                .await
+                .context(format!("{} exited before \"{name}\"", self.label))?;
+        }
         if e["event"] == name {
             return Ok(e);
         }

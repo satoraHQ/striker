@@ -36,9 +36,30 @@ pub struct RestingOffer {
     pub expires_at: Option<u64>,
     /// A renewal intent holds `coin`: out of matching, RFQ pricing and the published book.
     pub renewing: bool,
+    /// The offer is leaving Striker (cancelled by its maker, or its coin spent elsewhere): out of
+    /// matching, RFQ pricing, renewal and the published book, and removed once no round or
+    /// renewal holds it ([`crate::round::Striker::sweep_offers`]).
+    pub closing: Option<Closing>,
+    /// When Striker booked the offer (unix ms; on a restart, when it was restored). A cancel must
+    /// be signed later than this.
+    pub rested_ms: u64,
+}
+
+/// Why an offer leaves Striker, as its `removal` event reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Closing {
+    /// `cancelled` or `coin_spent` ([`crate::events::reason`]).
+    pub reason: &'static str,
+    /// The transaction that spent the offer's coin, if known.
+    pub txid: Option<bitcoin::Txid>,
 }
 
 impl RestingOffer {
+    /// On the book: matched, quoted and renewed.
+    pub fn listed(&self) -> bool {
+        !self.renewing && self.closing.is_none()
+    }
+
     pub fn liquidity(&self) -> Liquidity {
         Liquidity {
             rate_num: self.quote.rate_num,

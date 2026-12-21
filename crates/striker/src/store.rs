@@ -788,6 +788,7 @@ mod tests {
             event("renewal", "b", None),
             event("trade", "b", Some(("t2", "matched"))),
             event("trade", "a", Some(("t1", "settled"))),
+            event("removal", "a", None),
         ];
         let seqs = store.append_events(&rows).await.expect("append");
         assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
@@ -806,7 +807,7 @@ mod tests {
             .expect("replay");
         assert_eq!(
             after.iter().map(|e| e.seq).collect::<Vec<_>>(),
-            seqs[3..].to_vec()
+            seqs[3..5].to_vec()
         );
         let offer_a = EventFilter {
             trades: false,
@@ -814,7 +815,7 @@ mod tests {
         };
         assert_eq!(
             store.events_since(0, &offer_a, 100).await.expect("a").len(),
-            3
+            4
         );
         assert_eq!(
             store.events_since(0, &all, 2).await.expect("limit").len(),

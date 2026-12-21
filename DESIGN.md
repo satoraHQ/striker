@@ -370,8 +370,8 @@ the transaction the taker signs.
 | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Theft, over-fill, wrong asset, underpayment           | Covenant + quote signature                                                                                                                                | None                                                                                                                                                                                                       |
 | Filling an expired quote                              | `OP_CHECKTIME` (emulator clock)                                                                                                                           | None in Striker; the emulator operator's clock decides expiry and deadlines                                                                                                                                |
-| Filling a superseded but unexpired quote              | Striker policy                                                                                                                                            | **Bounded by quote lifetime**                                                                                                                                                                              |
-| Emergency cancel                                      | Owner leaf epoch bump or withdraw                                                                                                                         | None                                                                                                                                                                                                       |
+| Filling a superseded but unexpired quote              | Striker policy; an epoch bump voids every quote of the old epoch                                                                                          | **Bounded by quote lifetime**, or by how fast the maker's epoch bump lands (a renewal batch in progress delays it to the batch's end)                                                                      |
+| Emergency cancel                                      | Owner leaf epoch bump or withdraw, sent to arkd directly                                                                                                  | None: Striker is only told, and notices the spend by itself                                                                                                                                                |
 | Price improvement kept by Striker                     | Visible in witness, checked by the web app                                                                                                                | Execution quality only                                                                                                                                                                                     |
 | Striker or emulator offline                           | Swap refunds after the deadline; owner leaves                                                                                                             | Liveness only                                                                                                                                                                                              |
 | Arkade offline                                        | L1 exit leaves (owner key + CSV)                                                                                                                          | None, if the owner saved the exit data (the VTXO's virtual-tx ancestry) while Arkade was up; the SDK's exit-data capture does this, the spike's exit fetched it from the indexer. Assets on L1: open (§14) |
@@ -394,11 +394,28 @@ every few seconds at no cost.
 | ------------------- | ----------------------------------------------------------- |
 | Limit price         | Script (quote rate)                                         |
 | Good-till-cancelled | Script (long expiry); cancel with an epoch bump or withdraw |
+| Cancel now          | Script: epoch bump through the Owner leaf (below)           |
 | Good-till-time      | Script (`OP_CHECKTIME`)                                     |
 | Fill-or-kill        | Atomic transaction                                          |
 | Immediate-or-cancel | Client sweeps what's available, then stops                  |
 | Min fill size       | Script (`min_fill`)                                         |
 | Post-only           | Striker rule: reject orders that would cross                |
+
+**Cancel now.** A maker takes its liquidity off the market at once by spending the offer coin
+through the Owner leaf (`[maker, arkd]`) into the same covenant at `epoch + 1`, keeping every sat
+and asset: the new address's Fill leaves check quote signatures under the new epoch's tag, so
+every quote signed for the old epoch fails as a bad signature, whoever holds it. The spend goes to
+arkd at once; Striker is told alongside, best effort (`DELETE /v1/offers/<offerId>`, signed by the
+maker key over the offer id and a fresh timestamp, docs/api.md §3.2), drops the offer from the
+book and leaves it out of new rounds. Striker also watches its offers' coins on arkd's indexer and
+drops one spent outside its own fills and renewals, so a lost cancel or a crashed maker leaves no
+stale offer. A round Striker already submitted races the spend at arkd: one of the two is refused,
+and if the round won, the maker bumps its change coin. A renewal batch in progress finishes first:
+arkd refuses to spend a coin registered in a batch intent (`VTXO_ALREADY_REGISTERED`), so the
+maker retries and bumps the renewed coin right after the batch; the renewed coin is at the old
+epoch, so the old quotes are live again until the bump lands. **Replace now** is a cancel followed
+by resting the offer at the new epoch with a new quote. The reference maker serves both on its
+local API (docs/maker-api.md).
 
 `min_fill` is checked per covenant spend, on the aggregate the maker input sells to all takers in
 one transaction, not per taker; Striker's matcher enforces it per order.

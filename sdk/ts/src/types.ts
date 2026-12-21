@@ -134,7 +134,30 @@ export interface RenewalEvent {
   txid: string;
 }
 
-export type Event = TradeEvent | RenewalEvent;
+/**
+ * An offer left Striker's book for good (docs/api.md §6.1), on the topic `offer:<offerId>`: its
+ * maker cancelled it, or its coin was spent outside Striker's fills and renewals.
+ */
+export interface RemovalEvent {
+  type: 'removal';
+  cursor: number;
+  time: number;
+  offerId: string;
+  reason: 'cancelled' | 'coin_spent';
+  /** The coin the offer rested on. */
+  coin: CoinRef;
+  /** The Arkade transaction that spent `coin`, when Striker saw it. */
+  txid?: string;
+}
+
+/** `DELETE /v1/offers/<offerId>` (docs/api.md §3.2). */
+export interface OfferCancelled {
+  offerId: string;
+  /** `removed`, or `removing` while a round or renewal still holds the offer's coin. */
+  state: 'removed' | 'removing';
+}
+
+export type Event = TradeEvent | RenewalEvent | RemovalEvent;
 
 export type ClientMessage =
   | { type: 'subscribe'; topics: string[]; since?: number }

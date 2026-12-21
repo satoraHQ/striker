@@ -277,6 +277,9 @@ pub fn offer_from_row(r: &OfferRow, operator: Operator, network: Network) -> Res
         prev_tx: field(consensus::deserialize(&r.prev_tx), "prev_tx")?,
         expires_at: r.expires_at,
         renewing: r.renewing,
+        closing: None,
+        // A cancel signed before the restart no longer applies (docs/api.md §3.2).
+        rested_ms: ark::now_ms(),
         offer,
     })
 }
@@ -686,7 +689,14 @@ impl Striker {
                     self.log(format!(
                         "restore: offer coin {old} is gone and its address holds no other"
                     ));
-                    self.remove_offer(&mut st, i);
+                    self.remove_offer(
+                        &mut st,
+                        i,
+                        crate::book::Closing {
+                            reason: crate::events::reason::COIN_SPENT,
+                            txid: None,
+                        },
+                    );
                 }
             }
         }
@@ -811,6 +821,8 @@ mod tests {
             prev_tx: tx(),
             expires_at: Some(1_700_000_000),
             renewing: true,
+            closing: None,
+            rested_ms: 0,
         }
     }
 

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT asset, epoch, striker, renew_window, max_fee, address, sats, units, state, coin\n               FROM offers WHERE asset = ?",
+  "query": "SELECT asset, epoch, striker, renew_window, max_fee, address, sats, units, state, coin,\n                      paused\n               FROM offers WHERE asset = ?",
   "describe": {
     "columns": [
       {
@@ -112,6 +112,17 @@
             "name": "coin"
           }
         }
+      },
+      {
+        "name": "paused",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "offers",
+            "name": "paused"
+          }
+        }
       }
     ],
     "parameters": {
@@ -127,8 +138,9 @@
       false,
       false,
       false,
-      true
+      true,
+      false
     ]
   },
-  "hash": "c3f5af6abe728995967fc11ca584853f05de28a4800e5140e01ee9a276eec816"
+  "hash": "a10552ae95ceaefd86556201ad1ad693a0bedb856422e468c8398269ae27a790"
 }

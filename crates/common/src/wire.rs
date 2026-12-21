@@ -146,6 +146,31 @@ pub struct BookQuote {
     pub signature: String,
 }
 
+/// Tag of a maker's offer cancel (`DELETE /v1/offers/<offerId>`, docs/api.md §3.2).
+pub const OFFER_CANCEL_TAG: &str = "striker/offer-cancel/v1";
+
+/// What a maker signs to take its offer off Striker's book: SHA256("striker/offer-cancel/v1" ‖
+/// offer script ‖ timestamp (unix ms, u64 LE)). The script is the offer id (it commits to the
+/// maker, epoch and asset); the timestamp keeps a captured cancel from removing an offer rested
+/// later at the same address (Striker refuses one not newer than the offer, or off its clock).
+pub fn offer_cancel_digest(script: &[u8], timestamp_ms: u64) -> [u8; 32] {
+    use bitcoin::hashes::sha256;
+    use bitcoin::hashes::Hash;
+    let mut data = OFFER_CANCEL_TAG.as_bytes().to_vec();
+    data.extend_from_slice(script);
+    data.extend_from_slice(&timestamp_ms.to_le_bytes());
+    sha256::Hash::hash(&data).to_byte_array()
+}
+
+/// `DELETE /v1/offers/<offerId>`: the offer is off the book; `removed` once Striker forgot it,
+/// `removing` while a round or renewal still holds its coin (it is removed when that ends).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfferCancelled {
+    pub offer_id: String,
+    pub state: String,
+}
+
 /// `POST /v1/offers`: a maker rests an offer with Striker, or replaces its quote. Striker finds
 /// the offer's coin itself, at the address these terms give.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -215,6 +240,7 @@ pub enum ServerMessage {
 pub enum Event {
     Trade(Box<TradeEvent>),
     Renewal(RenewalEvent),
+    Removal(RemovalEvent),
 }
 
 impl Event {
@@ -222,6 +248,7 @@ impl Event {
         match self {
             Event::Trade(t) => t.cursor,
             Event::Renewal(r) => r.cursor,
+            Event::Removal(r) => r.cursor,
         }
     }
 
@@ -229,6 +256,7 @@ impl Event {
         match self {
             Event::Trade(t) => t.cursor = cursor,
             Event::Renewal(r) => r.cursor = cursor,
+            Event::Removal(r) => r.cursor = cursor,
         }
     }
 
@@ -237,6 +265,7 @@ impl Event {
         match self {
             Event::Trade(t) => &t.offer_id,
             Event::Renewal(r) => &r.offer_id,
+            Event::Removal(r) => &r.offer_id,
         }
     }
 }
@@ -332,6 +361,23 @@ pub struct RenewalEvent {
     pub fee: String,
     /// The batch's commitment transaction.
     pub txid: String,
+}
+
+/// An offer left Striker's book for good: the maker cancelled it (`reason` `cancelled`), or its
+/// coin was spent outside Striker's fills and renewals (`coin_spent`: an epoch bump, a withdrawal
+/// or an exit).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovalEvent {
+    pub cursor: u64,
+    pub time: u64,
+    pub offer_id: String,
+    pub reason: String,
+    /// The coin the offer rested on.
+    pub coin: CoinRef,
+    /// The Arkade transaction that spent `coin`, when Striker saw it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub txid: Option<String>,
 }
 
 /// Client → server.
@@ -436,6 +482,37 @@ mod tests {
             serde_json::from_value::<Event>(json).expect("back"),
             renewal
         );
+
+        let removal = Event::Removal(RemovalEvent {
+            cursor: 9,
+            time: 3,
+            offer_id: "5120".into(),
+            reason: "cancelled".into(),
+            coin: CoinRef {
+                txid: "cc".into(),
+                vout: 0,
+            },
+            txid: None,
+        });
+        let json = serde_json::to_value(&removal).expect("json");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "removal", "cursor": 9, "time": 3, "offerId": "5120",
+                "reason": "cancelled", "coin": { "txid": "cc", "vout": 0 }
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<Event>(json).expect("back"),
+            removal
+        );
+    }
+
+    #[test]
+    fn the_offer_cancel_digest_binds_offer_and_time() {
+        let a = offer_cancel_digest(&[0x51, 0x20, 1], 1);
+        assert_ne!(a, offer_cancel_digest(&[0x51, 0x20, 2], 1));
+        assert_ne!(a, offer_cancel_digest(&[0x51, 0x20, 1], 2));
     }
 
     #[test]

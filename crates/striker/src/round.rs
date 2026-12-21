@@ -9,6 +9,7 @@
 use crate::ark;
 use crate::book::match_orders;
 use crate::book::Allocation;
+use crate::book::Closing;
 use crate::book::RestingOffer;
 use crate::book::SIDE;
 use crate::error::Context;
@@ -253,7 +254,7 @@ impl Striker {
             offers: st
                 .offers
                 .iter()
-                .filter(|o| !o.renewing && asset.is_none_or(|a| &o.asset == a))
+                .filter(|o| o.listed() && asset.is_none_or(|a| &o.asset == a))
                 .map(RestingOffer::wire)
                 .collect(),
         }
@@ -326,6 +327,7 @@ impl Striker {
                 n += 1;
                 let round_id = format!("r{n}");
                 self.drop_spent(None).await;
+                self.sweep_offers(&mut lock(&self.state));
                 let round = match self.plan(&round_id) {
                     Ok(Some(r)) => r,
                     Ok(None) => break,
@@ -406,8 +408,9 @@ impl Striker {
                 continue;
             };
             let offer = st.offers.get(s.allocation.offer);
-            // Its offer's coin is held by a renewal intent: the deposit waits for the batch.
-            if offer.is_some_and(|o| o.renewing) {
+            // Its offer's coin is held by a renewal intent: the deposit waits for the batch. An
+            // offer that is leaving fails it once it is removed.
+            if offer.is_some_and(|o| !o.listed()) {
                 continue;
             }
             let live =
@@ -445,8 +448,9 @@ impl Striker {
             .zip(&reserved)
             .map(|(o, r)| {
                 let mut l = o.liquidity();
-                // An offer under renewal fills nothing until its batch ends.
-                l.units = if o.renewing {
+                // An offer under renewal fills nothing until its batch ends; one that is leaving,
+                // nothing at all.
+                l.units = if !o.listed() {
                     0
                 } else {
                     l.units.saturating_sub(*r)
@@ -701,11 +705,11 @@ impl Striker {
                 return 0;
             }
         };
-        let gone: HashSet<OutPoint> = coins
+        let gone: HashMap<OutPoint, Option<Txid>> = coins
             .iter()
             .filter(|c| c.is_spent || c.is_swept || c.is_unrolled)
             .filter(|c| ours.is_none() || c.ark_txid != ours)
-            .map(|c| c.outpoint)
+            .map(|c| (c.outpoint, c.ark_txid))
             .collect();
         if gone.is_empty() {
             return 0;
@@ -715,7 +719,7 @@ impl Striker {
         let orders: Vec<String> = st
             .orders
             .iter()
-            .filter(|(_, e)| e.order.outpoints().iter().any(|o| gone.contains(o)))
+            .filter(|(_, e)| e.order.outpoints().iter().any(|o| gone.contains_key(o)))
             .map(|(id, _)| id.clone())
             .collect();
         for id in orders {
@@ -728,7 +732,10 @@ impl Striker {
             dropped += 1;
         }
         for s in st.swaps.values_mut() {
-            let spent = s.coin.as_ref().is_some_and(|c| gone.contains(&c.outpoint));
+            let spent = s
+                .coin
+                .as_ref()
+                .is_some_and(|c| gone.contains_key(&c.outpoint));
             if spent && matches!(s.state, SwapState::Funded | SwapState::Filling) {
                 self.log(format!("rfq {}: deposit spent elsewhere", &s.rfq_id[..8]));
                 s.set(SwapState::Failed, Some("deposit spent elsewhere".into()));
@@ -738,23 +745,30 @@ impl Striker {
         // Highest index first: removing an offer shifts the ones after it.
         let offers: Vec<usize> = (0..st.offers.len())
             .rev()
-            .filter(|&i| !st.offers[i].renewing && gone.contains(&st.offers[i].coin))
+            .filter(|&i| !st.offers[i].renewing && gone.contains_key(&st.offers[i].coin))
             .collect();
         for i in offers {
-            self.remove_offer(&mut st, i);
+            let txid = gone.get(&st.offers[i].coin).copied().flatten();
+            let closing = st.offers[i].closing.unwrap_or(Closing {
+                reason: crate::events::reason::COIN_SPENT,
+                txid,
+            });
+            self.remove_offer(&mut st, i, closing);
             dropped += 1;
         }
         dropped
     }
 
-    /// Takes offer `i` off the book: its coin is gone. Quotes and deposits priced against it fail;
-    /// other swaps' allocations follow the shifted indexes.
-    pub(crate) fn remove_offer(&self, st: &mut State, i: usize) {
+    /// Takes offer `i` off the book for good and reports its `removal`. Quotes and deposits priced
+    /// against it fail; other swaps' allocations follow the shifted indexes. Only while no round
+    /// holds offer indexes (between rounds, or for a round that is being rebuilt).
+    pub(crate) fn remove_offer(&self, st: &mut State, i: usize, closing: Closing) {
         let offer = st.offers.remove(i);
         self.log(format!(
-            "offer of maker {} spent elsewhere ({}): off the book",
-            offer.offer.quote_terms.maker, offer.coin
+            "offer of maker {} at {} off the book: {}",
+            offer.offer.quote_terms.maker, offer.coin, closing.reason
         ));
+        self.removed(&offer, closing);
         for s in st.swaps.values_mut() {
             match s.allocation.offer.cmp(&i) {
                 std::cmp::Ordering::Less => {}
@@ -775,6 +789,110 @@ impl Striker {
             }
         }
         self.publish_book(&st.offers, &offer.asset);
+    }
+
+    /// Removes the offers that are leaving ([`RestingOffer::closing`]) once nothing holds them: no
+    /// round in flight (a round refers to offers by index) and no renewal of theirs.
+    pub(crate) fn sweep_offers(&self, st: &mut State) {
+        if !st.round_offers.is_empty() {
+            return;
+        }
+        for i in (0..st.offers.len()).rev() {
+            let o = &st.offers[i];
+            if let (Some(closing), false) = (o.closing, o.renewing) {
+                self.remove_offer(st, i, closing);
+            }
+        }
+    }
+
+    /// Takes a maker's offer off the book (`DELETE /v1/offers/<offerId>`): out of matching and
+    /// the book at once, removed as soon as no round or renewal holds it. `None`: no such offer.
+    pub fn cancel_offer(&self, script: &ScriptBuf) -> Option<bool> {
+        let mut st = lock(&self.state);
+        let o = st
+            .offers
+            .iter_mut()
+            .find(|o| &o.offer.instance.script_pubkey() == script)?;
+        if o.closing.is_none() {
+            o.closing = Some(Closing {
+                reason: crate::events::reason::CANCELLED,
+                txid: None,
+            });
+        }
+        let asset = o.asset;
+        self.publish_book(&st.offers, &asset);
+        self.sweep_offers(&mut st);
+        let removed = !st
+            .offers
+            .iter()
+            .any(|o| &o.offer.instance.script_pubkey() == script);
+        Some(removed)
+    }
+
+    /// Watches the coins of the resting offers on arkd's indexer: an offer whose coin was spent
+    /// outside Striker's own rounds and renewals (its maker bumped the epoch, withdrew or exited)
+    /// leaves the book, also when no order is waiting for a round. Removes cancelled offers that a
+    /// round or renewal held meanwhile. Runs until the process ends.
+    pub async fn watch_offers(self: Arc<Self>, every: Duration) {
+        loop {
+            tokio::time::sleep(every).await;
+            if let Err(e) = self.check_offers().await {
+                self.log(format!("watching offers: {e}"));
+            }
+            self.sweep_offers(&mut lock(&self.state));
+        }
+    }
+
+    async fn check_offers(&self) -> Result<()> {
+        // Not the coins a round or renewal may be spending right now: those settle the offer's
+        // fate themselves.
+        let watched: Vec<OutPoint> = {
+            let st = lock(&self.state);
+            st.offers
+                .iter()
+                .filter(|o| {
+                    o.closing.is_none()
+                        && !o.renewing
+                        && !st.round_offers.contains(&o.offer.instance.script_pubkey())
+                })
+                .map(|o| o.coin)
+                .collect()
+        };
+        if watched.is_empty() {
+            return Ok(());
+        }
+        let coins = self.indexer.vtxos(Query::Outpoints(&watched)).await?;
+        let gone: HashMap<OutPoint, Option<Txid>> = coins
+            .iter()
+            .filter(|c| c.is_spent || c.is_swept || c.is_unrolled)
+            .map(|c| (c.outpoint, c.ark_txid))
+            .collect();
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let mut st = lock(&self.state);
+        let busy = st.round_offers.clone();
+        let mut assets = HashSet::new();
+        for o in st.offers.iter_mut() {
+            // Checked again under the lock: a round or renewal that started (or moved the offer
+            // to a new coin) since the query is not a spend by someone else.
+            let Some(txid) = gone.get(&o.coin) else {
+                continue;
+            };
+            if o.closing.is_some() || o.renewing || busy.contains(&o.offer.instance.script_pubkey())
+            {
+                continue;
+            }
+            o.closing = Some(Closing {
+                reason: crate::events::reason::COIN_SPENT,
+                txid: *txid,
+            });
+            assets.insert(o.asset);
+        }
+        for a in assets {
+            self.publish_book(&st.offers, &a);
+        }
+        Ok(())
     }
 
     /// Submits the fully signed round to arkd and, once it settled, updates the book. On a
