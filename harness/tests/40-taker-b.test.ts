@@ -56,16 +56,21 @@ async function sut(makers: MakerSpec[]) {
 }
 
 /** Taker B sells `SELL` sats for the asset and checks the result on the indexer. */
-async function buyUsd(api: string, label = 'taker B', funded?: Awaited<ReturnType<typeof takerB>>) {
+async function buy(
+  api: string,
+  label = 'taker B',
+  funded?: Awaited<ReturnType<typeof takerB>>,
+  asset = usd,
+) {
   const b = funded ?? await takerB(env, SELL + 20_000n);
   const r = await b.trade(api, {
-    market: { base: BTC, quote: usd.assetId },
+    market: { base: BTC, quote: asset.assetId },
     sell: BTC,
     amount: { exact: 'in', value: SELL },
     limit: LIMIT,
   });
   const h = await waitFor(async () => {
-    const x = await holdings(env, b.address, usd.assetId);
+    const x = await holdings(env, b.address, asset.assetId);
     return x.asset > 0n ? x : undefined;
   }, `${label} payout`);
   assert.equal(h.asset, r.received, 'the SDK reports what landed on the indexer');
@@ -85,7 +90,7 @@ test(
       const h = await holdings(env, offer, usd.assetId);
       return h.asset > 0n ? h : undefined;
     }, 'the resting offer');
-    const r = await buyUsd(s.api);
+    const r = await buy(s.api);
     const after = await waitFor(async () => {
       const h = await holdings(env, offer, usd.assetId);
       return h.asset < before.asset ? h : undefined;
@@ -118,7 +123,7 @@ test('Taker A and Taker B at once against one maker settle in one transaction', 
     const b = await takerB(env, SELL + 20_000n);
     a.go();
     await a.next('funded', undefined, 60_000);
-    const [rb, done] = await Promise.all([buyUsd(s.api, 'taker B', b), a.next('settled', undefined, 180_000)]);
+    const [rb, done] = await Promise.all([buy(s.api, 'taker B', b), a.next('settled', undefined, 180_000)]);
     assert.equal(done.status.state, 'settled');
     assert.equal(done.status.profile?.fill_txid, rb.arkTxid, 'both takers settled in one transaction');
   } finally {
@@ -131,11 +136,33 @@ test('two makers: Taker B fills at the better price', { timeout: 300_000 }, asyn
   const s = await sut([maker(), maker({ rate: cheap })]);
   const [dear, best] = s.makers.map(m => m.offerAddress) as [string, string];
   const before = await holdings(env, dear, usd.assetId);
-  const r = await buyUsd(s.api);
+  const r = await buy(s.api);
   assert.ok(r.received * cheap.num > (r.sold - 2_000n) * cheap.den, `received ${r.received} for ${r.sold}`);
   const bestAfter = await holdings(env, best, usd.assetId);
   assert.ok(bestAfter.asset < 1_000n * UNIT, 'the cheaper maker sold');
   assert.equal((await holdings(env, dear, usd.assetId)).asset, before.asset, 'the dearer maker did not');
+});
+
+test('two markets: each order fills from its own market, both in one round', {
+  timeout: 300_000,
+}, async () => {
+  // BRL pays six times the units per sat, well within a USD order's limit: filling the USD order
+  // from it would pay out USD that no input of the round holds, which arkd refuses.
+  const brl = await issueAsset(env, 'BRL');
+  const s = await sut([maker(), maker({ asset: brl, rate: { num: 1n, den: 600_000n } })]);
+  const [a, b] = await Promise.all([takerB(env, SELL + 20_000n), takerB(env, SELL + 20_000n)]);
+  const [ra, rb] = await Promise.all([buy(s.api, 'USD taker', a), buy(s.api, 'BRL taker', b, brl)]);
+  assert.equal(ra.arkTxid, rb.arkTxid, 'both markets settled in one transaction');
+  const sold = async (i: number, assetId: string, market: string) => {
+    const m = s.makers[i]!;
+    const change = await waitFor(async () => {
+      const h = await holdings(env, m.offerAddress, assetId);
+      return h.asset > 0n && h.asset < m.spec.offerUnits ? h : undefined;
+    }, `${market} maker change`);
+    return m.spec.offerUnits - change.asset;
+  };
+  assert.equal(await sold(0, usd.assetId, 'USD'), ra.received, 'the USD maker paid the USD taker');
+  assert.equal(await sold(1, brl.assetId, 'BRL'), rb.received, 'the BRL maker paid the BRL taker');
 });
 
 test(
@@ -166,7 +193,7 @@ test(
       key: Buffer.from(await silent.identity.xOnlyPublicKey()).toString('hex'),
       nonce: Buffer.from(freshSecret().slice(0, 16)).toString('hex'),
     }, silent.secret));
-    const r = await buyUsd(s.api);
+    const r = await buy(s.api);
     assert.match(r.arkTxid, /^[0-9a-f]{64}$/);
     assert.equal((await holdings(env, silent.address, usd.assetId)).asset, 0n, 'the silent taker got nothing');
   },

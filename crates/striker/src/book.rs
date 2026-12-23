@@ -41,6 +41,7 @@ pub struct RestingOffer {
 impl RestingOffer {
     pub fn liquidity(&self) -> Liquidity {
         Liquidity {
+            asset: self.asset,
             rate_num: self.quote.rate_num,
             rate_den: self.quote.rate_den,
             floor: self.quote.floor,
@@ -117,6 +118,7 @@ impl RestingOffer {
 /// What matching needs to know of an offer: its quote and the asset it holds.
 #[derive(Debug, Clone, Copy)]
 pub struct Liquidity {
+    pub asset: AssetId,
     pub rate_num: u64,
     pub rate_den: u64,
     pub floor: u64,
@@ -125,9 +127,10 @@ pub struct Liquidity {
     pub units: u64,
 }
 
-/// An exact-in order selling `sats` for the asset; `limit` is units × den ≥ sats × num.
+/// An exact-in order selling `sats` for `asset`; `limit` is units × den ≥ sats × num.
 #[derive(Debug, Clone, Copy)]
 pub struct Want {
+    pub asset: AssetId,
     pub sats: u64,
     pub fee: u64,
     pub limit_num: u64,
@@ -147,8 +150,8 @@ pub struct Allocation {
 /// Quotes must outlive the round by this much (seconds): arkd checks them at submission.
 pub const EXPIRY_MARGIN_SECS: u64 = 60;
 
-/// Matches orders in arrival order, each against the best-priced offer that can fill it whole
-/// within its limit. `None`: nothing fills it this round.
+/// Matches orders in arrival order, each against the best-priced offer of its asset that can fill
+/// it whole within its limit. `None`: nothing fills it this round.
 pub fn match_orders(
     offers: &[Liquidity],
     wants: &[Want],
@@ -168,7 +171,10 @@ pub fn match_orders(
             let maker_sats = w.sats.checked_sub(w.fee).filter(|s| *s > 0)?;
             by_rate.iter().find_map(|&o| {
                 let l = &offers[o];
-                if l.expiry <= now_secs.saturating_add(EXPIRY_MARGIN_SECS) || l.rate_num == 0 {
+                if l.asset != w.asset
+                    || l.expiry <= now_secs.saturating_add(EXPIRY_MARGIN_SECS)
+                    || l.rate_num == 0
+                {
                     return None;
                 }
                 let units = u64::try_from(
@@ -261,11 +267,21 @@ pub fn price_rfq(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bitcoin::hashes::Hash;
+    use bitcoin::Txid;
 
     const UNIT: u64 = 100_000_000;
 
+    fn asset(n: u8) -> AssetId {
+        AssetId {
+            txid: Txid::from_byte_array([n; 32]),
+            group_index: 0,
+        }
+    }
+
     fn offer(num: u64, den: u64) -> Liquidity {
         Liquidity {
+            asset: asset(1),
             rate_num: num,
             rate_den: den,
             floor: 0,
@@ -277,6 +293,7 @@ mod tests {
 
     fn want(sats: u64) -> Want {
         Want {
+            asset: asset(1),
             sats,
             fee: 500,
             limit_num: 99_000,
@@ -319,6 +336,20 @@ mod tests {
         let m = match_orders(&[small], &[want(50_000), want(50_000)], 0);
         assert!(m[0].is_some());
         assert_eq!(m[1], None, "the second order exceeds what is left");
+    }
+
+    #[test]
+    fn fills_from_offers_of_the_order_asset_only() {
+        // The other asset's offer pays six times the units per sat. Filling from it would pay the
+        // taker units of the order's asset that the offer never held.
+        let mut other = offer(1, 600_000);
+        other.asset = asset(2);
+        let mut other_want = want(50_000);
+        other_want.asset = asset(2);
+        let m = match_orders(&[other, offer(1, 100_000)], &[want(50_000), other_want], 0);
+        assert_eq!(m[0].map(|a| a.offer), Some(1));
+        assert_eq!(m[1].map(|a| a.offer), Some(0));
+        assert_eq!(match_orders(&[other], &[want(50_000)], 0), vec![None]);
     }
 
     #[test]

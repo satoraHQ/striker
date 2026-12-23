@@ -63,7 +63,6 @@ pub struct TakerCoin {
 pub struct ValidOrder {
     pub id: String,
     pub key: XOnlyPublicKey,
-    pub asset: AssetId,
     pub want: Want,
     pub coins: Vec<TakerCoin>,
     pub payout: ArkAddress,
@@ -202,8 +201,8 @@ pub async fn validate(
     Ok(ValidOrder {
         id,
         key,
-        asset,
         want: Want {
+            asset,
             sats,
             fee: terms.fee_sats,
             limit_num,

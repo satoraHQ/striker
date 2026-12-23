@@ -1132,7 +1132,7 @@ pub fn build_round(
             }
         }
         if order.payout == order.change {
-            add_asset(&mut returned, order.asset, allocation.units);
+            add_asset(&mut returned, order.want.asset, allocation.units);
             receivers.push(SendReceiver {
                 address: order.payout,
                 amount: Amount::from_sat(back),
@@ -1143,7 +1143,7 @@ pub fn build_round(
                 address: order.payout,
                 amount: Amount::from_sat(dust),
                 assets: vec![Asset {
-                    asset_id: order.asset,
+                    asset_id: order.want.asset,
                     amount: allocation.units,
                 }],
             });
