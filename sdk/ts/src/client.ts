@@ -4,9 +4,10 @@ import { ArkAddress, SingleKey, Transaction } from '@arkade-os/sdk';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { randomBytes } from '@noble/hashes/utils.js';
 import { checkFill, FillRefused, signFill, type TakerCoin } from './check.js';
+import { decodeBook, decodeInfo, decodeServerMessage, WireError } from './decode.js';
 import { base64, hex, unbase64 } from './encoding.js';
 import { signCancel, signOrder } from './order.js';
-import type { Book, ClientMessage, Info, Order, OrderBody, Rate, ServerMessage, SignRequest } from './types.js';
+import type { ClientMessage, Order, OrderBody, Rate, ServerMessage, SignRequest } from './types.js';
 
 export class StrikerError extends Error {
   constructor(readonly code: string, message: string, readonly status?: number) {
@@ -21,12 +22,12 @@ export class StrikerClient {
     this.base = base.replace(/\/+$/, '');
   }
 
-  private async request<T>(
+  private async request(
     method: string,
     path: string,
     body?: unknown,
     headers: Record<string, string> = {},
-  ): Promise<T> {
+  ): Promise<unknown> {
     const res = await fetch(`${this.base}${path}`, {
       method,
       headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
@@ -35,17 +36,21 @@ export class StrikerClient {
     const text = await res.text();
     const json = text ? JSON.parse(text) : undefined;
     if (!res.ok) throw new StrikerError(json?.error?.code ?? 'http_error', json?.error?.message ?? text, res.status);
-    return json as T;
+    return json;
   }
 
-  info() {
-    return this.request<Info>('GET', '/v1/info');
+  async info() {
+    return decodeInfo(await this.request('GET', '/v1/info'));
   }
-  book(base: string, quote: string) {
-    return this.request<Book>('GET', `/v1/book?base=${encodeURIComponent(base)}&quote=${encodeURIComponent(quote)}`);
+  async book(base: string, quote: string) {
+    const path = `/v1/book?base=${encodeURIComponent(base)}&quote=${encodeURIComponent(quote)}`;
+    return decodeBook(await this.request('GET', path));
   }
   async placeOrder(order: Order) {
-    return (await this.request<{ orderId: string }>('POST', '/v1/orders', order)).orderId;
+    const res = await this.request('POST', '/v1/orders', order);
+    const orderId = (res as { orderId?: unknown } | undefined)?.orderId;
+    if (typeof orderId !== 'string') throw new WireError('order response: expected an orderId');
+    return orderId;
   }
   async cancel(orderId: string, secret: Uint8Array) {
     await this.request('DELETE', `/v1/orders/${encodeURIComponent(orderId)}`, undefined, {
@@ -59,7 +64,17 @@ export class StrikerClient {
     return new Promise((resolve, reject) => {
       ws.onopen = () => resolve({ send: m => ws.send(JSON.stringify(m)), close: () => ws.close() });
       ws.onerror = () => reject(new StrikerError('ws_error', `cannot connect to ${this.base}/v1/ws`));
-      ws.onmessage = e => onMessage(JSON.parse(String(e.data)) as ServerMessage);
+      // A message that fails its shape check reaches the handler as an error without an order,
+      // which fails whatever is waiting on the socket. Unknown message types are skipped.
+      ws.onmessage = e => {
+        let m: ServerMessage | undefined;
+        try {
+          m = decodeServerMessage(JSON.parse(String(e.data)));
+        } catch (err) {
+          m = { type: 'error', error: { code: 'wire_error', message: String(err) } };
+        }
+        if (m) onMessage(m);
+      };
     });
   }
 }

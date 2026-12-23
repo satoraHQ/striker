@@ -21,6 +21,7 @@
     "contracts/offer.json",
     "contracts/intents",
     "contracts/vectors",
+    "sdk/ts/test/fixtures/wire",
     "crates/maker/.sqlx",
     "crates/striker/.sqlx",
     ".claude"

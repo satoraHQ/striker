@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "dropped",
+    "message": "did not sign by the deadline"
+  },
+  "orderId": "o1",
+  "type": "error"
+}

@@ -43,8 +43,9 @@ jobs:
           format="$all|\.(ts|mts|mjs|rs|json|md|toml)$|^dprint\.json$|^rustfmt\.toml$|^scripts/rustfmt-nightly\.sh$"
           # tsconfig.json `include`, plus the test entry points and npm config.
           typescript="$all|^(spike|scripts|harness|contracts|sdk)/|^tsconfig(\.base)?\.json$|^package(-lock)?\.json$"
-          # The workspace; crates/contracts embeds contracts/vectors and contracts/*.json.
-          rust="$all|^crates/|^contracts/|^Cargo\.(toml|lock)$|^clippy\.toml$"
+          # The workspace; crates/contracts embeds contracts/vectors and contracts/*.json, and
+          # crates/common checks the SDK's wire fixtures.
+          rust="$all|^crates/|^contracts/|^sdk/ts/test/fixtures/|^Cargo\.(toml|lock)$|^clippy\.toml$"
 
           for job in format typescript rust; do
             if grep -qE "${!job}" changed.txt; then echo "$job=true"; else echo "$job=false"; fi >> "$GITHUB_OUTPUT"

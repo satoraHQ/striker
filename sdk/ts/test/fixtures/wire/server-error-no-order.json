@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "invalid_message",
+    "message": "unknown topic"
+  },
+  "type": "error"
+}

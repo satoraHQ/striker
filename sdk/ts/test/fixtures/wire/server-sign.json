@@ -1,0 +1,19 @@
+{
+  "arkTx": "cHNidP8BAAoCAAAAAAAAAAAAAAA=",
+  "checkpoints": {
+    "0": "cHNidP8BAAoCAAAAAAAAAAAAAAA=",
+    "2": "cHNidP8BAAoCAAAAAAAAAAAAAAA="
+  },
+  "deadline": 1765251239567,
+  "fill": {
+    "fee": "50",
+    "makers": [
+      "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+    ],
+    "received": "4945050000",
+    "sold": "50000"
+  },
+  "orderId": "o1",
+  "roundId": "r1",
+  "type": "sign"
+}
