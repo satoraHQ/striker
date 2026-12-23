@@ -282,7 +282,7 @@ test(
     // The silent order opens a round at least 2 s later and holds it 5 s: the deposit, funded
     // meanwhile, is planned again only at expiry - 59.8 or later, past the margin.
     await untilSecs(expiry - 67 + 0.2);
-    await silent.client(s.api).placeOrder(signOrder(body, silent.secret));
+    await silent.client(s.api).placeOrder(await signOrder(body, silent.identity));
     await payer.wallet.send({ address: q.profile.offer_address, amount: Number(q.from_amount) });
     assert.ok(nowSecs() < q.valid_until, 'the deposit was funded before valid_until');
 
@@ -352,7 +352,7 @@ test(
       }
     }
     try {
-      orderId = await client.placeOrder(signOrder(body, cheat.secret));
+      orderId = await client.placeOrder(await signOrder(body, cheat.identity));
       ws.send({ type: 'subscribe', topics: [`order:${orderId}`] });
       pending.splice(0).forEach(m => void on(m));
       const r = await buyUsd(s.api, honest);
