@@ -17,6 +17,11 @@ node --conditions=striker-source --import tsx --test harness/tests/40-taker-b.te
 (cd harness/actors/taker-a && node gen-contracts.mjs)              # after bumping @arkade-os/swap: refresh their deposit contract
 ```
 
+To include the legacy upgrade regression in 46, set `STRIKER_LEGACY_MAKER_BIN` to the absolute
+path of a `striker-maker` built before accounting (e.g. `acc1729`). Only that test starts the old
+binary. It restarts it with the post-fill balances, then runs the current maker on the same store
+without the reporting feed and finally reconnects for replay.
+
 ## Pieces
 
 | File                                     | What                                                                                                                                                                                                                           |
@@ -87,6 +92,10 @@ and a launch with the same `databaseUrl` and Striker key (80).
 | A taker that never signs is dropped; the round settles without it                                              | passes                                      |
 | **45 Maker** (`striker-maker` against the API, `POST /v1/offers`)                                              |                                             |
 | A restarted maker resumes its offer from its store (new Striker, empty wallet); a new price is re-signed       | passes                                      |
+| **46 Maker accounting** (ordinary maker, read-only SQLite assertions and an independent indexer)               |                                             |
+| Partial fill; restart between submission and settlement; delayed evidence and timeout without the book         | passes                                      |
+| Inconsistent synthetic report stops quoting across restart; a failed attempt cannot hide a later sale          | passes                                      |
+| Two missed fills under an unacknowledged quote; offline renewal fee, depletion and late replay                 | passes                                      |
 | **50 Failures** (Taker A as a bare RFQ client, `actors/rfq.ts`, so it can misfund deposits)                    |                                             |
 | An RFQ beyond the liquidity is refused; a live quote reserves its units; control: a bare deposit settles       | passes                                      |
 | A deposit funded after `valid_until` is not filled; its reservation is released                                | passes                                      |
